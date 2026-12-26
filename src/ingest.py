@@ -1,3 +1,5 @@
+import argparse
+import csv
 import os
 import time
 from pathlib import Path
@@ -10,7 +12,9 @@ load_dotenv()
 GITHUB_TOKEN = os.getenv("GITHUB_TOKEN")
 DATABASE_URL = os.getenv("DATABASE_URL")
 SINCE = "2024-06-01T00:00:00Z"
-TARGET_REPO = "encode/httpx"  # Smaller, fast repo for testing
+REPOS_CSV = Path("data/repos_list.csv")
+FAILED_LOG = Path("data/failed_repos.txt")
+MAX_PAGES = 30
 
 
 def make_session() -> requests.Session:
@@ -23,18 +27,42 @@ def make_session() -> requests.Session:
 
 
 def github_get(session: requests.Session, url: str, params: dict | None = None) -> requests.Response:
-    resp = session.get(url, params=params, timeout=30)
+    for attempt in range(3):
+        resp = session.get(url, params=params, timeout=30)
 
-    # Rate-limit guard
-    remaining = resp.headers.get("X-RateLimit-Remaining")
-    reset_ts = resp.headers.get("X-RateLimit-Reset")
-    if remaining is not None and int(remaining) < 10 and reset_ts is not None:
-        sleep_seconds = max(0, int(reset_ts) - int(time.time())) + 5
-        print(f"[rate-limit] Remaining={remaining}. Sleeping {sleep_seconds}s until reset...")
-        time.sleep(sleep_seconds)
+        # Empty repo quirk on /commits
+        if resp.status_code == 409 and "/commits" in url:
+            return resp
 
-    # Empty repo quirk on /commits
-    if resp.status_code == 409 and "/commits" in url:
+        # Rate limit (403/429) or transient 5xx
+        if resp.status_code in (403, 429, 502, 503, 504):
+            remaining = resp.headers.get("X-RateLimit-Remaining")
+            reset_ts = resp.headers.get("X-RateLimit-Reset")
+            retry_after = resp.headers.get("Retry-After")
+
+            if resp.status_code in (403, 429) and remaining == "0" and reset_ts is not None:
+                sleep_s = max(0, int(reset_ts) - int(time.time())) + 5
+                print(f"  [rate-limit] Exhausted. Sleeping {sleep_s}s until reset...")
+                time.sleep(sleep_s)
+            elif retry_after is not None:
+                sleep_s = int(retry_after) + 2
+                print(f"  [retry-after] HTTP {resp.status_code}. Sleeping {sleep_s}s...")
+                time.sleep(sleep_s)
+            else:
+                sleep_s = 2 ** (attempt + 1)  # 2s -> 4s -> 8s
+                print(f"  [retry {attempt + 1}/3] HTTP {resp.status_code}. Sleeping {sleep_s}s...")
+                time.sleep(sleep_s)
+            continue
+
+        # Proactive rate-limit guard before hitting 0
+        remaining = resp.headers.get("X-RateLimit-Remaining")
+        reset_ts = resp.headers.get("X-RateLimit-Reset")
+        if remaining is not None and int(remaining) < 10 and reset_ts is not None:
+            sleep_s = max(0, int(reset_ts) - int(time.time())) + 5
+            print(f"  [rate-limit] Remaining={remaining}. Sleeping {sleep_s}s until reset...")
+            time.sleep(sleep_s)
+
+        resp.raise_for_status()
         return resp
 
     resp.raise_for_status()
@@ -47,12 +75,18 @@ def init_db(conn: psycopg.Connection) -> None:
     with conn.cursor() as cur:
         cur.execute(sql)
     conn.commit()
-    print("Schema applied successfully.")
 
 
-def ingest_repo(session: requests.Session, conn: psycopg.Connection, full_name: str) -> int:
+def repo_exists(conn: psycopg.Connection, full_name: str) -> bool:
+    with conn.cursor() as cur:
+        cur.execute("SELECT 1 FROM repos WHERE full_name = %s;", (full_name,))
+        return cur.fetchone() is not None
+
+
+def ingest_repo(session: requests.Session, conn: psycopg.Connection, full_name: str) -> tuple[int, str | None]:
     url = f"https://api.github.com/repos/{full_name}"
-    data = github_get(session, url).json()
+    resp = github_get(session, url)
+    data = resp.json()
 
     with conn.cursor() as cur:
         cur.execute(
@@ -85,20 +119,22 @@ def ingest_repo(session: requests.Session, conn: psycopg.Connection, full_name: 
             ),
         )
     conn.commit()
-    print(f"Upserted repo: {data['full_name']} (id={data['id']})")
-    return data["id"]
+    return data["id"], resp.headers.get("X-RateLimit-Remaining")
 
 
-def ingest_commits(session: requests.Session, conn: psycopg.Connection, repo_id: int, full_name: str) -> None:
+def ingest_commits(session: requests.Session, conn: psycopg.Connection, repo_id: int, full_name: str) -> tuple[int, str | None]:
     url: str | None = f"https://api.github.com/repos/{full_name}/commits"
     params: dict | None = {"since": SINCE, "per_page": 100}
     total_fetched = 0
+    remaining = None
 
     with conn.cursor() as cur:
-        while url is not None:
+        for _ in range(MAX_PAGES):
+            if url is None:
+                break
             resp = github_get(session, url, params=params)
+            remaining = resp.headers.get("X-RateLimit-Remaining")
             if resp.status_code == 409:
-                print("Repository is empty (0 commits).")
                 break
 
             items = resp.json()
@@ -131,19 +167,29 @@ def ingest_commits(session: requests.Session, conn: psycopg.Connection, repo_id:
             total_fetched += len(rows)
 
             url = resp.links.get("next", {}).get("url")
-            params = None  # next URL already includes query params
+            params = None
 
-    print(f"Fetched {total_fetched} commits.")
+    return total_fetched, remaining
 
 
-def ingest_issues(session: requests.Session, conn: psycopg.Connection, repo_id: int, full_name: str) -> None:
+def fetch_issues_pass(
+    session: requests.Session,
+    conn: psycopg.Connection,
+    repo_id: int,
+    full_name: str,
+    params: dict,
+    max_pages: int = MAX_PAGES,
+) -> tuple[int, str | None]:
     url: str | None = f"https://api.github.com/repos/{full_name}/issues"
-    params: dict | None = {"state": "all", "since": SINCE, "per_page": 100}
     total_fetched = 0
+    remaining = None
 
     with conn.cursor() as cur:
-        while url is not None:
+        for _ in range(max_pages):
+            if url is None:
+                break
             resp = github_get(session, url, params=params)
+            remaining = resp.headers.get("X-RateLimit-Remaining")
             items = resp.json()
             if not items:
                 break
@@ -186,36 +232,63 @@ def ingest_issues(session: requests.Session, conn: psycopg.Connection, repo_id: 
             url = resp.links.get("next", {}).get("url")
             params = None
 
-    print(f"Fetched {total_fetched} issues/PRs.")
+    return total_fetched, remaining
 
 
-def print_counts(conn: psycopg.Connection) -> None:
-    with conn.cursor() as cur:
-        cur.execute("SELECT COUNT(*) FROM repos;")
-        repos_cnt = cur.fetchone()[0]
-
-        cur.execute("SELECT COUNT(*) FROM commits;")
-        commits_cnt = cur.fetchone()[0]
-
-        cur.execute("SELECT is_pr, state, COUNT(*) FROM issues GROUP BY is_pr, state ORDER BY is_pr, state;")
-        issues_breakdown = cur.fetchall()
-
-    print("\n--- Current DB Row Counts ---")
-    print(f"repos:   {repos_cnt}")
-    print(f"commits: {commits_cnt}")
-    print("issues breakdown (is_pr, state, count):")
-    for row in issues_breakdown:
-        print(f"  {row}")
+def ingest_issues(session: requests.Session, conn: psycopg.Connection, repo_id: int, full_name: str) -> tuple[int, str | None]:
+    # Pass 1: active/updated since 2024-06-01 (all states)
+    c1, rem1 = fetch_issues_pass(
+        session, conn, repo_id, full_name,
+        {"state": "all", "since": SINCE, "per_page": 100},
+    )
+    # Pass 2: zombie open issues opened before 2024-06-01 with no updates since
+    c2, rem2 = fetch_issues_pass(
+        session, conn, repo_id, full_name,
+        {"state": "open", "per_page": 100},
+        max_pages=10,
+    )
+    return c1 + c2, (rem2 or rem1)
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description="Batch-ingest GitHub repos into PostgreSQL")
+    parser.add_argument("--force", action="store_true", help="Re-ingest repos already in DB")
+    parser.add_argument("--limit", type=int, default=None, help="Only process first N repos (dry run)")
+    args = parser.parse_args()
+
+    if not REPOS_CSV.exists():
+        raise FileNotFoundError(f"{REPOS_CSV} not found. Run src/build_repo_list.py first.")
+
+    with REPOS_CSV.open("r", encoding="utf-8") as f:
+        repos = [row["full_name"] for row in csv.DictReader(f)]
+
+    if args.limit is not None:
+        repos = repos[: args.limit]
+
+    FAILED_LOG.parent.mkdir(parents=True, exist_ok=True)
     session = make_session()
+    total = len(repos)
+
     with psycopg.connect(DATABASE_URL) as conn:
         init_db(conn)
-        repo_id = ingest_repo(session, conn, TARGET_REPO)
-        ingest_commits(session, conn, repo_id, TARGET_REPO)
-        ingest_issues(session, conn, repo_id, TARGET_REPO)
-        print_counts(conn)
+
+        for idx, full_name in enumerate(repos, start=1):
+            if not args.force and repo_exists(conn, full_name):
+                print(f"[{idx}/{total}] {full_name} — skipped (already in DB)")
+                continue
+
+            try:
+                repo_id, rem_repo = ingest_repo(session, conn, full_name)
+                commits_cnt, rem_c = ingest_commits(session, conn, repo_id, full_name)
+                issues_cnt, rem_i = ingest_issues(session, conn, repo_id, full_name)
+                remaining = rem_i or rem_c or rem_repo
+                print(f"[{idx}/{total}] {full_name} — {commits_cnt} commits, {issues_cnt} issues/PRs | remaining={remaining}")
+            except Exception as e:
+                conn.rollback()
+                msg = f"[{idx}/{total}] {full_name} — FAILED: {e}"
+                print(msg)
+                with FAILED_LOG.open("a", encoding="utf-8") as fl:
+                    fl.write(f"{full_name}\t{e}\n")
 
 
 if __name__ == "__main__":
