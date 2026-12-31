@@ -8,6 +8,64 @@
 
 ---
 
+## Before vs. After: PulseCheck v1 (200 Repos) → v2 (1,199 Repos)
+
+PulseCheck v1 proved the end-to-end pipeline on a small learning sample (`201` repos, `stars:50–1000`, outcome-filtered `pushed:` buckets). **PulseCheck v2** rebuilds the dataset and serving stack for production using **GitHub GraphQL**, **zero outcome-leakage cohort sampling**, **bot filtering**, **probability calibration**, and **closed-form SHAP explanations** — while keeping every v1 section below intact for comparison.
+
+| Metric / Capability | v1 (Baseline Prototype) | v2 (Production Cohort) | Delta / Impact |
+|---|---:|---:|---|
+| Repositories ingested | `201` (`stars: 50–1,000`) | **`1,199`** (`10–500,000★`, 6 langs) | **6.0× larger**, zero star blind spot |
+| Ingestion API & failures | REST (`5,000 req/hr`) | **GraphQL (`0` failures / `1,199`)** | **100%** success rate + `1` pt/repo |
+| Commits / Issues+PRs / Releases | `100,405` / `53,058` / `0` | **`225,522` / `136,028` / `13,265`** | **2.2×** commits, **2.6×** issues+PRs |
+| Bot commits identified | Not filtered | **`22,079` (`9.8%`)** | **`54` bot-only zombies** caught |
+| Eligible cutoff rows | `290` (`60` quiet) | **`2,333` (`535` quiet)** | **8.0×** rows, **8.9×** positives |
+| Holdout `2026-07-01` size | `n=86` (`10` quiet, `2` unseen) | **`n=342` (`76` quiet, `9` unseen)** | **7.6×** more holdout positives |
+| Natural quiet rate stability | `30.3% → 17.9% → 11.6%` | **`21.4% – 24.6%` (all 7 quarters)** | Eliminated `pushed:` sampling drift |
+| `2026-07-01` PR-AUC (`v1` label) | `0.556` (LogReg) | **`0.632`** (LightGBM) / **`0.628`** (XGB) | **`+0.076`** apples-to-apples |
+| `2026-07-01` PR-AUC (`human` label) | `0.471` (`days_since_commit`) | **`0.599`** (LogReg*) / **`0.635`** (XGB) | **`+0.128` – `+0.164`** vs. baseline |
+| Precision at `>= 0.30` badge threshold | `0.237` (inflated weights) | **`0.574`** (unweighted + Platt cal.) | **2.4× cleaner warnings** (`76.3%` recall) |
+| Precision at `>= 0.60` (`Going Ghost`) | `0.368` | **`0.667`** | **1.8× fewer false alarms** |
+| ARIMA / SARIMA wins vs. Persistence | `0 / 5` (`0%`) | **`8 / 20` (`40%`)** | Gains emerge across diverse tiers |
+| Live API explanations | Score only | **Top-3 SHAP drivers + bot/bus factor** | Closed-form, `<0.1ms`, slim image |
+
+*\*Shipped v2 serving artifact is calibrated **`LogisticRegression`** (`4.9 KB`, selected strictly by 5-fold `StratifiedGroupKFold` OOF PR-AUC: **`0.519`** vs. XGBoost `0.514` vs. LightGBM `0.513`, smallest train–val gap `0.021`). On the `2026-07-01` holdout, XGBoost achieved **`0.635`** PR-AUC (`Brier = 0.112`) and LightGBM **`0.618`** (`Brier = 0.112`); unseen-only repos (`n=34, pos=9`) hit **`0.786`** across all three models.*
+
+### PulseCheck v2 Curated Findings
+
+| Unbiased Class Balance (7 Quarters, 4 Tiers, 6 Languages) | Bot-Commit Distortion by Star Tier |
+|---|---|
+| ![v2 Class Balance](data/v2_plots/v2_class_balance.png) | ![v2 Bot Distortion](data/v2_plots/v2_bot_distortion.png) |
+
+| PR Curve (`2026-07-01` Holdout, `n=342`) | Probability Calibration (Raw vs. Platt) |
+|---|---|
+| ![v2 PR Curve](data/v2_plots/v2_pr_curve_2026.png) | ![v2 Calibration](data/v2_plots/v2_calibration_curve.png) |
+
+| SHAP Global Feature Drivers | Slice Evaluation (Star Tiers & Languages) |
+|---|---|
+| ![v2 SHAP Summary](data/v2_plots/v2_shap_summary.png) | ![v2 Slice Performance](data/v2_plots/v2_slice_performance.png) |
+
+- **Bot filtering alone mattered:** Switching recency baseline from `days_since_last_commit` → `days_since_last_human_commit` lifted `2026-07-01` PR-AUC from **`0.471 → 0.514`**. On `micro` repos (`10–49★`), **`16.6%`** of commits were automated bots and **`7.1%`** of "active" repos were 100% bot-only zombies.
+- **Even performance across repo sizes:** Holdout PR-AUC held steady from `micro` (`0.633`) and `small` (`0.611`) to `medium` (`0.577`) and `large` (`0.596`, Brier **`0.084`**). Language variance is real: **JavaScript (`0.848`)**, **Java (`0.739`)**, and **Rust (`0.698`)** are easier to predict than **Go (`0.470`)**.
+- **Truncation-leakage catch during v2 EDA:** Initial v2 runs showed inverted PR merge medians because `recentPRs(first: 100)` dropped 2025 PRs on busy repos. Masking uncovered historical windows as `NaN` (never fake `0`s) fixed the leakage completely.
+- **Multi-tier backlog forecasting (`20` repos):** Unlike v1's 5-repo tie/loss (`0/5`), ARIMA (`4/20`) and `SARIMA(1,0,1,13)` (`4/20`) beat Persistence on **`8/20` (`40%`)** of diverse repos — notably `anszom/rethink` (`6.20` vs `17.83`) and `redlib-org/redlib` (`4.68` vs `8.75`).
+
+![v2 Forecast Comparison](data/v2_plots/v2_forecast_comparison.png)
+
+### Reproducing PulseCheck v2
+
+```bash
+python -m src.v2.build_cohort_v2      # unbiased 1,199-repo cohort -> data/v2/cohort_v2.csv
+python -m src.v2.ingest_v2            # resumable GraphQL batch ingest -> data/v2/pulsecheck_v2.db
+python -m src.v2.build_features_v2    # 24 leak-free features + weekly_metrics_v2
+python -m src.v2.eda_baseline_v2      # v2 EDA plots + baselines
+python -m src.v2.train_model_v2       # LogReg vs XGBoost vs LightGBM + calibration + SHAP
+python -m src.v2.forecast_backlog_v2  # 20-repo ARIMA/SARIMA vs Persistence benchmark
+```
+
+---
+
+## PulseCheck v1 Archive (Original 200-Repo Learning Baseline)
+
 ## Architecture
 
 ```mermaid
