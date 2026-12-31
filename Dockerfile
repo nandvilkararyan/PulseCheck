@@ -2,14 +2,16 @@ FROM python:3.13-slim
 
 WORKDIR /app
 
-# Install API dependencies first for Docker layer caching
+# Install slim serving dependencies first for Docker layer caching
 COPY requirements-api.txt .
 RUN pip install --no-cache-dir -r requirements-api.txt
 
-# Copy only serving code, static web UI, and trained model artifact
+# Copy serving code (v2 GraphQL + bot detector + URL parser), static UI, and calibrated model
+COPY src/__init__.py ./src/
 COPY src/api.py src/live_features.py ./src/
+COPY src/v2/__init__.py src/v2/bots.py src/v2/graphql_client.py src/v2/live_features_v2.py ./src/v2/
 COPY src/static/ ./src/static/
-COPY models/churn_model.joblib ./models/churn_model.joblib
+COPY models/churn_model_v2.joblib ./models/churn_model_v2.joblib
 
 EXPOSE 8000
 

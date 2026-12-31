@@ -1,4 +1,4 @@
-"""FastAPI service for PulseCheck web UI, repository health predictions, and SVG badges."""
+"""FastAPI service for PulseCheck v2 web UI, calibrated GraphQL predictions, SHAP drivers, and SVG badges."""
 
 from __future__ import annotations
 
@@ -17,37 +17,34 @@ from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from src.live_features import (
-    MAX_PAGES,
-    GitHubAPIError,
-    GitHubRateLimitError,
-    InvalidRepoError,
-    RepoNotFoundError,
-    fetch_live_features,
-    get_github_rate_state,
-    parse_repo_identifier,
+from src.live_features import InvalidRepoError, parse_repo_identifier
+from src.v2.graphql_client import get_graphql_rate_state
+from src.v2.live_features_v2 import (
+    GraphQLAPIError,
+    GraphQLRateLimitError,
+    GraphQLRepoNotFoundError,
+    apply_calibrator,
+    compute_top_drivers,
+    fetch_live_features_v2,
 )
 
-MODEL_PATH = Path("models/churn_model.joblib")
+MODEL_V2_PATH = Path("models/churn_model_v2.joblib")
 INDEX_HTML_PATH = Path(__file__).parent / "static" / "index.html"
 
-# Token-preservation settings (all configurable via environment variables)
+# Token-preservation settings (configurable via environment variables)
 CACHE_TTL_SECONDS = int(os.getenv("CACHE_TTL_SECONDS", "1800"))  # 30 minutes
 NEGATIVE_CACHE_TTL_SECONDS = int(os.getenv("NEGATIVE_CACHE_TTL_SECONDS", "300"))  # 5 min for 404s
 MAX_CACHE_ENTRIES = int(os.getenv("MAX_CACHE_ENTRIES", "500"))
 IP_RATE_LIMIT_PER_MIN = int(os.getenv("IP_RATE_LIMIT_PER_MIN", "10"))
-GLOBAL_LIVE_CHECKS_PER_HOUR = int(os.getenv("GLOBAL_LIVE_CHECKS_PER_HOUR", "150"))
+GLOBAL_LIVE_CHECKS_PER_HOUR = int(os.getenv("GLOBAL_LIVE_CHECKS_PER_HOUR", "250"))
 
-# Bounded TTL cache: { key: (expires_at_monotonic, payload_dict) }
 _cache: dict[str, tuple[float, dict[str, Any]]] = {}
 _not_found_cache: dict[str, float] = {}
 _cache_lock = Lock()
 
-# Per-repo in-flight locks so concurrent cold requests coalesce into ONE GitHub fetch
 _inflight_locks: dict[str, Lock] = {}
 _inflight_guard = Lock()
 
-# Sliding-window rate limiters (apply ONLY to uncached live GitHub fetches)
 _ip_hits: dict[str, deque[float]] = {}
 _global_hits: deque[float] = deque()
 _limiter_lock = Lock()
@@ -61,13 +58,29 @@ class PredictRequest(BaseModel):
     )
 
 
+class DriverItem(BaseModel):
+    feature: str
+    label: str
+    value: str
+    direction: str
+    contribution: float
+    strength: float
+
+
 class PredictResponse(BaseModel):
     repo: str
     churn_risk: float = Field(..., ge=0.0, le=1.0)
     risk_pct: float = Field(..., ge=0.0, le=100.0)
     status: str
     model_name: str
-    features: dict[str, float | int]
+    model_version: str = "2.0"
+    primary_language: str = "Unknown"
+    star_tier: str = "unknown"
+    stars: int = 0
+    open_issues_total: int = 0
+    open_prs_total: int = 0
+    top_drivers: list[DriverItem] = Field(default_factory=list)
+    features: dict[str, float | int | None]
     note: str | None = None
     cached: bool = False
     checked_at: str
@@ -143,7 +156,6 @@ def _get_repo_lock(cache_key: str) -> Lock:
         lock = _inflight_locks.get(cache_key)
         if lock is None:
             if len(_inflight_locks) > MAX_CACHE_ENTRIES * 2:
-                # Only prune unlocked entries
                 stale_keys = [k for k, lk in _inflight_locks.items() if not lk.locked()]
                 for k in stale_keys[:MAX_CACHE_ENTRIES]:
                     _inflight_locks.pop(k, None)
@@ -172,7 +184,6 @@ def _check_and_record_live_quota(ip: str) -> None:
     hour_ago = now - 3600.0
 
     with _limiter_lock:
-        # 1. Global hourly live-check circuit breaker (protects shared GITHUB_TOKEN)
         while _global_hits and _global_hits[0] <= hour_ago:
             _global_hits.popleft()
         if len(_global_hits) >= GLOBAL_LIVE_CHECKS_PER_HOUR:
@@ -183,7 +194,6 @@ def _check_and_record_live_quota(ip: str) -> None:
                 headers={"Retry-After": str(retry_after)},
             )
 
-        # 2. Per-IP sliding-window limit (uncached checks only)
         if len(_ip_hits) > 2000:
             stale_ips = [k for k, q in _ip_hits.items() if not q or q[-1] <= minute_ago]
             for k in stale_ips:
@@ -224,7 +234,6 @@ def _predict_repo(
                 detail="Repository not found or is private on GitHub (cached).",
             )
 
-    # Singleflight: coalesce concurrent uncached calls for the same repo
     repo_lock = _get_repo_lock(cache_key)
     with repo_lock:
         now_mono = time.monotonic()
@@ -239,16 +248,15 @@ def _predict_repo(
                     detail="Repository not found or is private on GitHub (cached).",
                 )
 
-        # Enforce per-IP & global budgets only when we actually need GitHub API
         try:
             _check_and_record_live_quota(client_ip)
-            live = fetch_live_features(owner, repo)
-        except RepoNotFoundError as exc:
+            live = fetch_live_features_v2(owner, repo)
+        except GraphQLRepoNotFoundError as exc:
             with _cache_lock:
                 _prune_cache_unlocked(time.monotonic())
                 _not_found_cache[cache_key] = time.monotonic() + NEGATIVE_CACHE_TTL_SECONDS
             raise HTTPException(status_code=404, detail=str(exc)) from exc
-        except (GitHubRateLimitError, HTTPException) as exc:
+        except (GraphQLRateLimitError, HTTPException) as exc:
             if stale_payload is not None:
                 fallback_note = (stale_payload.get("note") or "").strip()
                 suffix = "Serving last cached result while GitHub rate limit recovers."
@@ -257,7 +265,7 @@ def _predict_repo(
             if isinstance(exc, HTTPException):
                 raise
             raise HTTPException(status_code=429, detail=str(exc)) from exc
-        except GitHubAPIError as exc:
+        except GraphQLAPIError as exc:
             if stale_payload is not None:
                 fallback_note = (stale_payload.get("note") or "").strip()
                 suffix = "Serving last cached result because GitHub API was unreachable."
@@ -267,24 +275,44 @@ def _predict_repo(
 
         features = live["features"]
         notes: list[str] = []
-        if live["truncated"]:
-            notes.append(
-                f"Repository exceeded pagination cap ({MAX_PAGES} pages/endpoint); counts reflect most recent items."
-            )
 
-        # Short-circuit out-of-distribution repos (model was trained only on commits_90d >= 1)
         if live["commits_90d"] == 0:
             risk = 0.99
             status = "Going Ghost"
+            top_drivers = [
+                {
+                    "feature": "commits_90d",
+                    "label": "Commits (90d)",
+                    "value": "0",
+                    "direction": "increases_risk",
+                    "contribution": 1.0,
+                    "strength": 1.0,
+                }
+            ]
             notes.append(
                 "0 commits in the last 90 days (already inactive; outside active-repo training domain)."
             )
         else:
             feature_cols: list[str] = artifact["feature_cols"]
             model = artifact["model"]
-            X_row = np.array([[float(features[col]) for col in feature_cols]], dtype=float)
-            risk = float(model.predict_proba(X_row)[0, 1])
+            x_row = np.array(
+                [[np.nan if features.get(c) is None else float(features[c]) for c in feature_cols]],
+                dtype=float,
+            )
+            raw_prob = float(model.predict_proba(x_row)[0, 1])
+            risk = apply_calibrator(artifact, raw_prob)
             status = _classify_status(risk)
+            top_drivers = compute_top_drivers(artifact, features, top_k=3)
+
+            if live["human_commits_90d"] == 0:
+                notes.append(
+                    "All recent commits in the last 90 days are from automated bots — 0 human commits detected."
+                )
+
+        if not live["history_complete"]:
+            notes.append(
+                "High-velocity repo: commit history capped to recent GraphQL pages; server-side totalCount still used."
+            )
 
         payload: dict[str, Any] = {
             "repo": live["full_name"],
@@ -292,6 +320,13 @@ def _predict_repo(
             "risk_pct": round(risk * 100.0, 1),
             "status": status,
             "model_name": artifact["model_name"],
+            "model_version": str(artifact.get("version", "2.0")),
+            "primary_language": live["primary_language"],
+            "star_tier": live["star_tier"],
+            "stars": live["stars"],
+            "open_issues_total": live["open_issues_total"],
+            "open_prs_total": live["open_prs_total"],
+            "top_drivers": top_drivers,
             "features": features,
             "note": " ".join(notes) if notes else None,
             "cached": False,
@@ -310,18 +345,18 @@ def _predict_repo(
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    if not MODEL_PATH.exists():
+    if not MODEL_V2_PATH.exists():
         raise RuntimeError(
-            f"Model artifact not found at {MODEL_PATH}. Run src/train_model.py first."
+            f"v2 model artifact not found at {MODEL_V2_PATH}. Run python -m src.v2.train_model_v2 first."
         )
-    app.state.artifact = joblib.load(MODEL_PATH)
+    app.state.artifact = joblib.load(MODEL_V2_PATH)
     yield
 
 
 app = FastAPI(
     title="PulseCheck API",
-    description="Predicts whether an active GitHub repository is likely to go quiet in the next 90 days.",
-    version="1.1.0",
+    description="Predicts whether an active GitHub repository is likely to go quiet (0 human commits & PR merges) in the next 90 days.",
+    version="2.0.0",
     lifespan=lifespan,
 )
 
@@ -334,15 +369,19 @@ def web_ui() -> FileResponse:
 @app.get("/health")
 def health() -> dict[str, Any]:
     artifact = app.state.artifact
-    rate = get_github_rate_state()
+    rate = get_graphql_rate_state()
     with _cache_lock:
         cache_size = len(_cache)
     return {
         "status": "ok",
+        "version": str(artifact.get("version", "2.0")),
         "model": artifact["model_name"],
+        "train_rows": artifact.get("train_rows"),
+        "train_repos": artifact.get("train_repos"),
+        "holdout_pr_auc": round(float(artifact.get("holdout_pr_auc", 0.0)), 3),
         "cache_entries": cache_size,
         "cache_ttl_seconds": CACHE_TTL_SECONDS,
-        "github_rate_remaining": rate["remaining"],
+        "graphql_rate_remaining": rate["remaining"],
     }
 
 
