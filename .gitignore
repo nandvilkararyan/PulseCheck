@@ -6,3 +6,8 @@ data/*
 !data/repos_list.csv
 !data/eda_plots/
 !data/eda_plots/*.png
+!data/v2/
+data/v2/*
+!data/v2/cohort_v2.csv
+!data/v2_plots/
+!data/v2_plots/*.png

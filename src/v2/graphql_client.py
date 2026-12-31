@@ -61,7 +61,7 @@ query RepoSnapshot($owner: String!, $name: String!, $since: GitTimestamp!) {
     }
     openIssues: issues(states: [OPEN]) { totalCount }
     closedIssues: issues(states: [CLOSED]) { totalCount }
-    recentIssues: issues(first: 60, orderBy: { field: UPDATED_AT, direction: DESC }) {
+    recentIssues: issues(first: 100, orderBy: { field: UPDATED_AT, direction: DESC }) {
       nodes {
         number
         state
@@ -79,7 +79,7 @@ query RepoSnapshot($owner: String!, $name: String!, $since: GitTimestamp!) {
     openPRs: pullRequests(states: [OPEN]) { totalCount }
     mergedPRs: pullRequests(states: [MERGED]) { totalCount }
     closedPRs: pullRequests(states: [CLOSED]) { totalCount }
-    recentPRs: pullRequests(first: 60, orderBy: { field: UPDATED_AT, direction: DESC }) {
+    recentPRs: pullRequests(first: 100, orderBy: { field: UPDATED_AT, direction: DESC }) {
       nodes {
         number
         state
