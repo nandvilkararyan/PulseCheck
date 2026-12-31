@@ -1,23 +1,105 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>PulseCheck — GitHub Repo Health Check</title>
+  <script>
+    // Apply saved or system theme before first paint (zero FOUC)
+    (function () {
+      try {
+        var saved = localStorage.getItem("pc_theme");
+        var prefersLight = window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches;
+        var theme = saved === "light" || saved === "dark" ? saved : (prefersLight ? "light" : "dark");
+        document.documentElement.setAttribute("data-theme", theme);
+      } catch (e) {}
+    })();
+  </script>
   <style>
-    :root {
-      --bg: #0b0f17;
-      --surface: #121826;
-      --surface-2: #182033;
-      --border: #243047;
-      --text: #e6edf7;
-      --muted: #93a4bd;
-      --accent: #38bdf8;
-      --healthy: #2da44e;
+    /* ---------- Authored Palettes (Editorial Paper vs. Instrument Graphite) ---------- */
+    :root,
+    html[data-theme="dark"] {
+      --bg: #0c0f14;
+      --bg-dot: rgba(255, 255, 255, 0.045);
+      --surface: #131820;
+      --surface-2: #19202b;
+      --surface-hover: #1f2735;
+      --border: #262e3c;
+      --border-strong: #374357;
+      --text: #eef1f5;
+      --text-soft: #c7d0dd;
+      --muted: #8a95a6;
+      --accent: #e6edf5;
+      --accent-ink: #0c0f14;
+      --accent-line: #60a5fa;
+      --spotlight: rgba(255, 255, 255, 0.07);
+      --shadow: 0 24px 60px -24px rgba(0, 0, 0, 0.72), 0 2px 6px rgba(0, 0, 0, 0.32);
+      --healthy: #3fb950;
+      --healthy-bg: rgba(63, 185, 80, 0.13);
+      --healthy-bd: rgba(63, 185, 80, 0.42);
       --watch: #d29922;
+      --watch-bg: rgba(210, 153, 34, 0.13);
+      --watch-bd: rgba(210, 153, 34, 0.44);
       --ghost: #f85149;
-      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      --ghost-bg: rgba(248, 81, 73, 0.13);
+      --ghost-bd: rgba(248, 81, 73, 0.44);
+      --skeleton-a: #181f2a;
+      --skeleton-b: #222b3a;
+      --track-bg: #1e2531;
+      --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Inter, sans-serif;
+    }
+
+    html[data-theme="light"] {
+      --bg: #f6f5f0;
+      --bg-dot: rgba(20, 24, 30, 0.055);
+      --surface: #ffffff;
+      --surface-2: #f1efe8;
+      --surface-hover: #e9e6dd;
+      --border: #dfdcd3;
+      --border-strong: #c8c4b8;
+      --text: #15181e;
+      --text-soft: #313844;
+      --muted: #5d6675;
+      --accent: #15181e;
+      --accent-ink: #f6f5f0;
+      --accent-line: #2563eb;
+      --spotlight: rgba(21, 24, 30, 0.045);
+      --shadow: 0 18px 46px -22px rgba(21, 24, 30, 0.16), 0 2px 6px rgba(21, 24, 30, 0.05);
+      --healthy: #1a7f37;
+      --healthy-bg: rgba(26, 127, 55, 0.09);
+      --healthy-bd: rgba(26, 127, 55, 0.34);
+      --watch: #9a6700;
+      --watch-bg: rgba(154, 103, 0, 0.09);
+      --watch-bd: rgba(154, 103, 0, 0.35);
+      --ghost: #cf222e;
+      --ghost-bg: rgba(207, 34, 46, 0.09);
+      --ghost-bd: rgba(207, 34, 46, 0.34);
+      --skeleton-a: #eeece5;
+      --skeleton-b: #e2dfd5;
+      --track-bg: #e6e3da;
+    }
+
+    /* ---------- Circular View-Transition Wipe ---------- */
+    ::view-transition-old(root),
+    ::view-transition-new(root) {
+      animation: none;
+      mix-blend-mode: normal;
+    }
+    ::view-transition-new(root) {
+      z-index: 2;
+      animation: theme-wipe 540ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    ::view-transition-old(root) {
+      z-index: 1;
+    }
+    @keyframes theme-wipe {
+      from {
+        clip-path: circle(0px at var(--wipe-x, 90%) var(--wipe-y, 40px));
+      }
+      to {
+        clip-path: circle(var(--wipe-r, 150vmax) at var(--wipe-x, 90%) var(--wipe-y, 40px));
+      }
     }
 
     * { box-sizing: border-box; }
@@ -26,162 +108,479 @@
       margin: 0;
       min-height: 100vh;
       font-family: var(--sans);
-      background:
-        radial-gradient(900px 420px at 50% -120px, rgba(56, 189, 248, 0.14), transparent 70%),
-        var(--bg);
       color: var(--text);
+      background-color: var(--bg);
+      background-image: radial-gradient(var(--bg-dot) 1px, transparent 1px);
+      background-size: 22px 22px;
       line-height: 1.5;
-      padding: 40px 20px 64px;
+      padding: 28px 20px 64px;
+      -webkit-font-smoothing: antialiased;
+      transition: background-color 0.25s ease, color 0.25s ease;
     }
 
     .container {
-      max-width: 820px;
+      max-width: 860px;
       margin: 0 auto;
     }
 
+    /* ---------- Top Utility Bar & Squash Toggle ---------- */
+    .topbar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 30px;
+    }
+
+    .status-dot-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-family: var(--mono);
+      font-size: 0.74rem;
+      color: var(--muted);
+      letter-spacing: 0.02em;
+    }
+
+    .live-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--healthy);
+      box-shadow: 0 0 0 0 var(--healthy-bd);
+      animation: dot-ping 2.6s ease-out infinite;
+    }
+
+    @keyframes dot-ping {
+      0% { box-shadow: 0 0 0 0 var(--healthy-bd); }
+      70% { box-shadow: 0 0 0 7px transparent; }
+      100% { box-shadow: 0 0 0 0 transparent; }
+    }
+
+    .theme-toggle {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      justify-content: space-between;
+      width: 62px;
+      height: 32px;
+      padding: 3px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      cursor: pointer;
+      color: var(--muted);
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+      transition: border-color 0.18s ease, background-color 0.25s ease;
+      transform-origin: center;
+    }
+
+    .theme-toggle:hover {
+      border-color: var(--border-strong);
+    }
+
+    .theme-toggle:focus-visible {
+      outline: 2px solid var(--accent-line);
+      outline-offset: 2px;
+    }
+
+    .theme-thumb {
+      position: absolute;
+      top: 3px;
+      left: 3px;
+      width: 24px;
+      height: 24px;
+      border-radius: 50%;
+      background: var(--accent);
+      color: var(--accent-ink);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      transform: translateX(0);
+      transition: transform 0.36s cubic-bezier(0.34, 1.45, 0.64, 1), background-color 0.2s ease, color 0.2s ease;
+      transform-origin: center;
+    }
+
+    html[data-theme="light"] .theme-thumb {
+      transform: translateX(30px);
+    }
+
+    .theme-toggle.is-squashing .theme-thumb {
+      animation: thumb-squash 0.38s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    @keyframes thumb-squash {
+      0%   { scale: 1 1; }
+      30%  { scale: 1.32 0.74; }
+      62%  { scale: 0.9 1.12; }
+      100% { scale: 1 1; }
+    }
+
+    .theme-toggle .icon-sun,
+    .theme-toggle .icon-moon {
+      width: 13px;
+      height: 13px;
+      transition: transform 0.35s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease;
+    }
+
+    html[data-theme="dark"] .theme-thumb .icon-sun { display: none; }
+    html[data-theme="light"] .theme-thumb .icon-moon { display: none; }
+
+    /* ---------- Hero ---------- */
     header {
       text-align: center;
-      margin-bottom: 32px;
+      margin-bottom: 30px;
     }
 
     .brand {
       display: inline-flex;
       align-items: center;
-      gap: 10px;
-      font-size: 2rem;
+      gap: 12px;
+      font-size: clamp(2rem, 4.5vw, 2.65rem);
       font-weight: 700;
-      letter-spacing: -0.02em;
-      margin-bottom: 8px;
+      letter-spacing: -0.035em;
+      cursor: pointer;
+      user-select: none;
+      margin-bottom: 10px;
     }
 
-    .pulse-icon {
-      width: 34px;
-      height: 34px;
-      border-radius: 10px;
-      background: rgba(45, 164, 78, 0.16);
-      border: 1px solid rgba(45, 164, 78, 0.45);
+    .pulse-mark {
+      width: 42px;
+      height: 42px;
+      border-radius: 12px;
+      background: var(--surface);
+      border: 1px solid var(--border);
       display: inline-flex;
       align-items: center;
       justify-content: center;
+      transition: border-color 0.25s ease, background-color 0.25s ease;
+    }
+
+    .pulse-mark svg path {
+      stroke: var(--healthy);
+      stroke-dasharray: 52;
+      stroke-dashoffset: 0;
+      transition: stroke 0.25s ease;
+    }
+
+    .pulse-mark.is-drawing svg path {
+      animation: ecg-draw 0.85s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .pulse-mark[data-state="watch"] { border-color: var(--watch-bd); background: var(--watch-bg); }
+    .pulse-mark[data-state="watch"] svg path { stroke: var(--watch); }
+    .pulse-mark[data-state="ghost"] { border-color: var(--ghost-bd); background: var(--ghost-bg); }
+    .pulse-mark[data-state="ghost"] svg path { stroke: var(--ghost); }
+    .pulse-mark[data-state="healthy"] { border-color: var(--healthy-bd); background: var(--healthy-bg); }
+
+    @keyframes ecg-draw {
+      from { stroke-dashoffset: 52; }
+      to   { stroke-dashoffset: 0; }
+    }
+
+    #decode-title {
+      font-variant-numeric: tabular-nums;
+      display: inline-block;
+      min-width: 10ch;
+      text-align: left;
     }
 
     .subtitle {
       color: var(--muted);
-      font-size: 1.02rem;
-      margin: 0;
+      font-size: 1rem;
+      max-width: 540px;
+      margin: 0 auto;
     }
 
-    .card {
+    /* ---------- Main Instrument Card + Pointer Spotlight ---------- */
+    .spotlight-card {
+      position: relative;
       background: var(--surface);
       border: 1px solid var(--border);
-      border-radius: 16px;
-      padding: 22px;
-      box-shadow: 0 18px 50px rgba(0, 0, 0, 0.35);
+      border-radius: 18px;
+      padding: 24px;
+      box-shadow: var(--shadow);
+      overflow: hidden;
+      transition: background-color 0.25s ease, border-color 0.25s ease;
     }
 
+    @media (hover: hover) {
+      .spotlight-card::before {
+        content: "";
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+        background: radial-gradient(
+          420px circle at var(--mx, -400px) var(--my, -400px),
+          var(--spotlight),
+          transparent 65%
+        );
+        opacity: 0;
+        transition: opacity 0.28s ease;
+      }
+      .spotlight-card:hover::before {
+        opacity: 1;
+      }
+    }
+
+    .card-inner {
+      position: relative;
+      z-index: 1;
+    }
+
+    /* ---------- Search Row & Button-to-Progress Morph ---------- */
     .search-row {
       display: flex;
       gap: 10px;
-      flex-wrap: wrap;
+      align-items: stretch;
+    }
+
+    .input-wrap {
+      position: relative;
+      flex: 1 1 auto;
+      min-width: 0;
     }
 
     .search-input {
-      flex: 1 1 280px;
+      width: 100%;
+      height: 50px;
       background: var(--bg);
       border: 1px solid var(--border);
-      border-radius: 10px;
+      border-radius: 11px;
       color: var(--text);
       font-family: var(--mono);
-      font-size: 0.95rem;
-      padding: 13px 14px;
+      font-size: 0.92rem;
+      padding: 0 46px 0 15px;
       outline: none;
-      transition: border-color 0.15s ease;
+      transition: border-color 0.16s ease, box-shadow 0.16s ease, background-color 0.25s ease;
     }
+
+    .search-input::placeholder { color: var(--muted); opacity: 0.72; }
 
     .search-input:focus {
-      border-color: var(--accent);
+      border-color: var(--border-strong);
+      box-shadow: 0 0 0 3px rgba(96, 165, 250, 0.14);
     }
 
-    .btn {
+    .kbd-hint {
+      position: absolute;
+      right: 11px;
+      top: 50%;
+      transform: translateY(-50%);
+      font-family: var(--mono);
+      font-size: 0.72rem;
+      color: var(--muted);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      padding: 1px 6px;
+      pointer-events: none;
+      transition: opacity 0.15s ease;
+    }
+
+    .search-input:focus + .kbd-hint,
+    .search-input:not(:placeholder-shown) + .kbd-hint {
+      opacity: 0;
+    }
+
+    /* Button-to-progress morph container */
+    .action-btn {
+      position: relative;
+      flex: 0 0 auto;
+      min-width: 148px;
+      width: 148px;
+      height: 50px;
+      border-radius: 11px;
+      border: 1px solid transparent;
       background: var(--accent);
-      color: #06121f;
-      border: none;
-      border-radius: 10px;
-      padding: 13px 20px;
+      color: var(--accent-ink);
+      font-family: var(--sans);
       font-weight: 600;
-      font-size: 0.95rem;
+      font-size: 0.92rem;
       cursor: pointer;
-      transition: transform 0.1s ease, opacity 0.15s ease;
-      white-space: nowrap;
+      overflow: hidden;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 0;
+      transition:
+        width 0.36s cubic-bezier(0.22, 1, 0.36, 1),
+        min-width 0.36s cubic-bezier(0.22, 1, 0.36, 1),
+        background-color 0.22s ease,
+        border-color 0.22s ease,
+        color 0.22s ease,
+        transform 0.12s ease;
     }
 
-    .btn:hover:not(:disabled) { opacity: 0.92; }
-    .btn:active:not(:disabled) { transform: translateY(1px); }
-    .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+    .action-btn:hover:not(:disabled) { opacity: 0.9; }
+    .action-btn:active:not(:disabled) { transform: scale(0.97); }
+    .action-btn:disabled { cursor: default; }
 
-    .samples {
-      margin-top: 12px;
+    .action-btn .btn-fill {
+      position: absolute;
+      inset: 0 auto 0 0;
+      width: 0%;
+      background: var(--accent-line);
+      opacity: 0.22;
+      transition: width 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+      pointer-events: none;
+    }
+
+    .action-btn .btn-content {
+      position: relative;
+      z-index: 1;
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      white-space: nowrap;
+      padding: 0 12px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .action-btn .btn-check {
+      width: 16px;
+      height: 16px;
+      stroke-dasharray: 22;
+      stroke-dashoffset: 22;
+    }
+
+    .action-btn.is-progress {
+      width: 214px;
+      min-width: 214px;
+      background: var(--surface-2);
+      border-color: var(--border-strong);
+      color: var(--text);
+    }
+
+    .action-btn.is-done {
+      width: 148px;
+      min-width: 148px;
+      background: var(--healthy);
+      color: #ffffff;
+    }
+    .action-btn.is-done .btn-fill { width: 100%; opacity: 0; }
+    .action-btn.is-done .btn-check {
+      animation: draw-check 0.34s ease forwards;
+    }
+
+    .action-btn.is-error {
+      background: var(--ghost);
+      color: #ffffff;
+      animation: shake-x 0.38s cubic-bezier(0.36, 0.07, 0.19, 0.97);
+    }
+
+    @keyframes draw-check {
+      to { stroke-dashoffset: 0; }
+    }
+
+    @keyframes shake-x {
+      0%, 100% { transform: translateX(0); }
+      20% { transform: translateX(-5px); }
+      45% { transform: translateX(5px); }
+      70% { transform: translateX(-3px); }
+    }
+
+    /* ---------- Samples + Recent History Strip ---------- */
+    .chip-row {
+      margin-top: 13px;
       display: flex;
       align-items: center;
-      gap: 8px;
+      gap: 7px;
       flex-wrap: wrap;
-      font-size: 0.84rem;
+      font-size: 0.78rem;
       color: var(--muted);
     }
 
+    .chip-row-label {
+      margin-right: 2px;
+      font-family: var(--mono);
+      font-size: 0.72rem;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+    }
+
     .chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
       background: var(--surface-2);
       border: 1px solid var(--border);
-      color: var(--text);
+      color: var(--text-soft);
       font-family: var(--mono);
-      font-size: 0.8rem;
+      font-size: 0.76rem;
       padding: 4px 10px;
       border-radius: 999px;
       cursor: pointer;
-      transition: border-color 0.15s ease;
+      transition: border-color 0.14s ease, background-color 0.14s ease, transform 0.12s ease;
     }
 
-    .chip:hover { border-color: var(--accent); }
-
-    .banner {
-      margin-top: 16px;
-      padding: 12px 14px;
-      border-radius: 10px;
-      font-size: 0.92rem;
-      display: none;
+    .chip:hover {
+      border-color: var(--border-strong);
+      background: var(--surface-hover);
+      transform: translateY(-1px);
     }
 
-    .banner.error {
-      display: block;
-      background: rgba(248, 81, 73, 0.12);
-      border: 1px solid rgba(248, 81, 73, 0.45);
-      color: #ffb4ae;
-    }
-
-    .banner.loading {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      background: rgba(56, 189, 248, 0.1);
-      border: 1px solid rgba(56, 189, 248, 0.35);
-      color: #bae6fd;
-    }
-
-    .spinner {
-      width: 16px;
-      height: 16px;
-      border: 2px solid rgba(186, 230, 253, 0.3);
-      border-top-color: #38bdf8;
+    .chip-dot {
+      width: 6px;
+      height: 6px;
       border-radius: 50%;
-      animation: spin 0.75s linear infinite;
+      background: var(--muted);
     }
+    .chip-dot.healthy { background: var(--healthy); }
+    .chip-dot.watch { background: var(--watch); }
+    .chip-dot.ghost { background: var(--ghost); }
 
-    @keyframes spin { to { transform: rotate(360deg); } }
-
-    #result {
-      margin-top: 20px;
+    /* ---------- Inline Error Banner ---------- */
+    .error-banner {
       display: none;
+      margin-top: 16px;
+      padding: 11px 14px;
+      border-radius: 10px;
+      font-size: 0.88rem;
+      background: var(--ghost-bg);
+      border: 1px solid var(--ghost-bd);
+      color: var(--ghost);
     }
+    .error-banner.is-visible { display: block; }
+
+    /* ---------- Shimmer Skeleton Placeholder ---------- */
+    #skeleton {
+      display: none;
+      margin-top: 22px;
+    }
+    #skeleton.is-visible { display: block; }
+
+    .skel {
+      border-radius: 8px;
+      background: linear-gradient(90deg, var(--skeleton-a) 25%, var(--skeleton-b) 50%, var(--skeleton-a) 75%);
+      background-size: 200% 100%;
+      animation: shimmer 1.25s ease-in-out infinite;
+    }
+    @keyframes shimmer {
+      0% { background-position: 200% 0; }
+      100% { background-position: -200% 0; }
+    }
+
+    /* ---------- Result Sections & Staggered Reveal ---------- */
+    #result {
+      display: none;
+      margin-top: 22px;
+      padding-top: 20px;
+      border-top: 1px solid var(--border);
+    }
+    #result.is-visible { display: block; }
+
+    .reveal {
+      opacity: 0;
+      transform: translateY(10px);
+      transition: opacity 0.42s cubic-bezier(0.22, 1, 0.36, 1), transform 0.42s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    #result.is-revealed .reveal {
+      opacity: 1;
+      transform: translateY(0);
+    }
+    .reveal:nth-child(2) { transition-delay: 55ms; }
+    .reveal:nth-child(3) { transition-delay: 115ms; }
+    .reveal:nth-child(4) { transition-delay: 175ms; }
 
     .result-head {
       display: flex;
@@ -196,11 +595,14 @@
       color: var(--text);
       text-decoration: none;
       font-family: var(--mono);
-      font-size: 1.25rem;
+      font-size: 1.22rem;
       font-weight: 600;
+      letter-spacing: -0.02em;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
     }
-
-    .repo-link:hover { color: var(--accent); }
+    .repo-link:hover { color: var(--accent-line); }
 
     .badges-right {
       display: flex;
@@ -210,119 +612,132 @@
     }
 
     .pill {
-      font-size: 0.82rem;
+      font-size: 0.78rem;
       font-weight: 600;
-      padding: 5px 12px;
+      padding: 4px 11px;
       border-radius: 999px;
       border: 1px solid transparent;
+      font-family: var(--mono);
     }
+    .pill.healthy { background: var(--healthy-bg); border-color: var(--healthy-bd); color: var(--healthy); }
+    .pill.watch   { background: var(--watch-bg);   border-color: var(--watch-bd);   color: var(--watch); }
+    .pill.ghost   { background: var(--ghost-bg);   border-color: var(--ghost-bd);   color: var(--ghost); }
+    .pill.meta    { background: var(--surface-2);  border-color: var(--border);     color: var(--muted); font-weight: 500; }
 
-    .pill.healthy {
-      background: rgba(45, 164, 78, 0.16);
-      border-color: rgba(45, 164, 78, 0.55);
-      color: #6ee791;
-    }
-
-    .pill.watch {
-      background: rgba(210, 153, 34, 0.16);
-      border-color: rgba(210, 153, 34, 0.55);
-      color: #f3c969;
-    }
-
-    .pill.ghost {
-      background: rgba(248, 81, 73, 0.16);
-      border-color: rgba(248, 81, 73, 0.55);
-      color: #ffa19b;
-    }
-
-    .pill.meta {
-      background: var(--surface-2);
-      border-color: var(--border);
-      color: var(--muted);
-      font-weight: 500;
-    }
-
+    /* ---------- Risk Meter ---------- */
     .meter-box {
       background: var(--bg);
       border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 16px;
-      margin-bottom: 18px;
+      border-radius: 14px;
+      padding: 18px;
+      margin-bottom: 16px;
     }
 
     .meter-top {
       display: flex;
       justify-content: space-between;
       align-items: baseline;
-      margin-bottom: 10px;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 14px;
+    }
+
+    .risk-readout {
+      display: inline-flex;
+      align-items: baseline;
       gap: 10px;
       flex-wrap: wrap;
     }
 
     .risk-number {
-      font-size: 2rem;
+      font-size: 2.35rem;
       font-weight: 700;
       font-family: var(--mono);
+      font-variant-numeric: tabular-nums;
+      letter-spacing: -0.04em;
       line-height: 1;
+    }
+
+    .risk-caption {
+      color: var(--muted);
+      font-size: 0.88rem;
     }
 
     .meter-track {
       position: relative;
-      height: 14px;
+      height: 10px;
       border-radius: 999px;
-      background: linear-gradient(90deg, var(--healthy) 0%, var(--healthy) 29%, var(--watch) 31%, var(--watch) 59%, var(--ghost) 61%, var(--ghost) 100%);
-      overflow: visible;
+      background: linear-gradient(
+        90deg,
+        var(--healthy) 0%,
+        var(--healthy) 29.4%,
+        transparent 29.4%,
+        transparent 30.6%,
+        var(--watch) 30.6%,
+        var(--watch) 59.4%,
+        transparent 59.4%,
+        transparent 60.6%,
+        var(--ghost) 60.6%,
+        var(--ghost) 100%
+      );
+      opacity: 0.9;
     }
 
     .meter-marker {
       position: absolute;
-      top: -4px;
-      width: 6px;
-      height: 22px;
-      border-radius: 4px;
-      background: #fff;
-      box-shadow: 0 0 10px rgba(255, 255, 255, 0.8);
-      transform: translateX(-50%);
-      transition: left 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+      top: 50%;
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      background: var(--surface);
+      border: 3px solid var(--text);
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+      transform: translate(-50%, -50%);
+      transition: left 0.65s cubic-bezier(0.22, 1, 0.36, 1);
     }
 
     .meter-labels {
       display: flex;
       justify-content: space-between;
-      margin-top: 8px;
-      font-size: 0.76rem;
+      margin-top: 9px;
+      font-size: 0.72rem;
       color: var(--muted);
       font-family: var(--mono);
     }
 
     .note-box {
       margin-top: 12px;
-      padding: 10px 12px;
+      padding: 9px 12px;
       border-radius: 8px;
-      background: rgba(210, 153, 34, 0.1);
-      border: 1px solid rgba(210, 153, 34, 0.35);
-      color: #f3d58d;
-      font-size: 0.85rem;
+      background: var(--watch-bg);
+      border: 1px solid var(--watch-bd);
+      color: var(--watch);
+      font-size: 0.82rem;
       display: none;
     }
 
+    /* ---------- 13 Clues Cards + Mini Pace Bars ---------- */
     .groups {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
       gap: 12px;
-      margin-bottom: 18px;
+      margin-bottom: 16px;
     }
 
     .group {
       background: var(--bg);
       border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 14px;
+      border-radius: 13px;
+      padding: 15px;
+      transition: border-color 0.2s ease;
     }
 
+    .group:hover { border-color: var(--border-strong); }
+
     .group h3 {
-      margin: 0 0 10px;
-      font-size: 0.78rem;
+      margin: 0 0 11px;
+      font-size: 0.72rem;
+      font-family: var(--mono);
       text-transform: uppercase;
       letter-spacing: 0.08em;
       color: var(--muted);
@@ -331,20 +746,51 @@
     .metric {
       display: flex;
       justify-content: space-between;
+      align-items: center;
+      gap: 10px;
       padding: 5px 0;
-      border-bottom: 1px solid rgba(36, 48, 71, 0.6);
-      font-size: 0.88rem;
+      border-bottom: 1px solid var(--border);
+      font-size: 0.86rem;
+    }
+    .metric:last-child { border-bottom: none; }
+    .metric-label { color: var(--muted); }
+    .metric-right {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-family: var(--mono);
+      font-variant-numeric: tabular-nums;
+      font-weight: 600;
+      font-size: 0.84rem;
     }
 
-    .metric:last-child { border-bottom: none; }
-    .metric span:first-child { color: var(--muted); }
-    .metric span:last-child { font-family: var(--mono); font-weight: 600; }
+    .pace-bar {
+      width: 44px;
+      height: 5px;
+      border-radius: 999px;
+      background: var(--track-bg);
+      overflow: hidden;
+    }
 
+    .pace-bar > span {
+      display: block;
+      height: 100%;
+      border-radius: 999px;
+      background: var(--text-soft);
+      width: 0%;
+      transition: width 0.55s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .pace-bar.healthy > span { background: var(--healthy); }
+    .pace-bar.watch > span   { background: var(--watch); }
+    .pace-bar.ghost > span   { background: var(--ghost); }
+
+    /* ---------- Badge Panel + Copy Morph ---------- */
     .badge-box {
       background: var(--bg);
       border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 14px;
+      border-radius: 13px;
+      padding: 15px;
     }
 
     .badge-box-head {
@@ -357,7 +803,11 @@
     }
 
     .badge-box-head strong {
-      font-size: 0.88rem;
+      font-size: 0.8rem;
+      font-family: var(--mono);
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
     }
 
     .snippet-row {
@@ -374,174 +824,439 @@
       border-radius: 8px;
       padding: 9px 11px;
       font-family: var(--mono);
-      font-size: 0.8rem;
-      color: var(--text);
+      font-size: 0.78rem;
+      color: var(--text-soft);
       overflow-x: auto;
       white-space: nowrap;
     }
 
     .btn-ghost {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
       background: var(--surface-2);
       color: var(--text);
       border: 1px solid var(--border);
       border-radius: 8px;
-      padding: 9px 14px;
-      font-size: 0.82rem;
+      padding: 9px 13px;
+      font-size: 0.8rem;
       font-weight: 600;
       cursor: pointer;
+      transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
     }
-
-    .btn-ghost:hover { border-color: var(--accent); }
+    .btn-ghost:hover { border-color: var(--border-strong); background: var(--surface-hover); }
+    .btn-ghost.is-copied {
+      border-color: var(--healthy-bd);
+      background: var(--healthy-bg);
+      color: var(--healthy);
+    }
 
     footer {
       text-align: center;
-      margin-top: 28px;
-      font-size: 0.82rem;
+      margin-top: 26px;
+      font-size: 0.8rem;
       color: var(--muted);
     }
+    footer code { font-family: var(--mono); font-size: 0.78rem; color: var(--text-soft); }
+    footer a { color: var(--text-soft); text-decoration: underline; text-underline-offset: 3px; }
+    footer a:hover { color: var(--text); }
 
-    footer a { color: var(--accent); text-decoration: none; }
-    footer a:hover { text-decoration: underline; }
+    @media (max-width: 560px) {
+      .search-row { flex-direction: column; }
+      .action-btn, .action-btn.is-progress, .action-btn.is-done { width: 100%; min-width: 100%; }
+      .kbd-hint { display: none; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+      }
+      ::view-transition-new(root),
+      ::view-transition-old(root) {
+        animation: none !important;
+      }
+    }
   </style>
 </head>
 <body>
   <div class="container">
-    <header>
-      <div class="brand">
-        <span class="pulse-icon" aria-hidden="true">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#4ade80" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
-            <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline>
+    <div class="topbar">
+      <div class="status-dot-label">
+        <span class="live-dot" aria-hidden="true"></span>
+        <span>v1.1 · LogReg PR-AUC 0.556</span>
+      </div>
+
+      <button
+        id="theme-toggle"
+        class="theme-toggle"
+        type="button"
+        aria-label="Toggle color theme"
+        title="Toggle light/dark mode"
+      >
+        <span class="theme-thumb" aria-hidden="true">
+          <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+          </svg>
+          <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
           </svg>
         </span>
-        PulseCheck
+      </button>
+    </div>
+
+    <header>
+      <div class="brand" id="brand-mark" title="Click to replay decode">
+        <span class="pulse-mark" id="pulse-mark" aria-hidden="true">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M22 12h-4l-3 9L9 3l-3 9H2"></path>
+          </svg>
+        </span>
+        <span id="decode-title">PulseCheck</span>
       </div>
-      <p class="subtitle">Paste a GitHub repo link to estimate the chance it goes quiet in the next 90 days.</p>
+      <p class="subtitle">Check whether an active GitHub repository is staying healthy — or quietly going quiet over the next 90 days.</p>
     </header>
 
-    <div class="card">
-      <form id="check-form" class="search-row">
-        <input
-          id="repo-input"
-          class="search-input"
-          type="text"
-          placeholder="https://github.com/owner/repo or owner/repo"
-          autocomplete="off"
-          required
-        />
-        <button id="submit-btn" class="btn" type="submit">Check Health</button>
-      </form>
+    <main class="spotlight-card" id="main-card">
+      <div class="card-inner">
+        <form id="check-form" class="search-row" novalidate>
+          <div class="input-wrap">
+            <input
+              id="repo-input"
+              class="search-input"
+              type="text"
+              placeholder="https://github.com/owner/repo or owner/repo"
+              autocomplete="off"
+              spellcheck="false"
+            />
+            <span class="kbd-hint" aria-hidden="true">/</span>
+          </div>
 
-      <div class="samples">
-        <span>Try:</span>
-        <button class="chip" type="button" data-repo="pallets/click">pallets/click</button>
-        <button class="chip" type="button" data-repo="encode/httpx">encode/httpx</button>
-        <button class="chip" type="button" data-repo="tiangolo/fastapi">tiangolo/fastapi</button>
-      </div>
+          <button id="submit-btn" class="action-btn" type="submit">
+            <span class="btn-fill" id="btn-fill" aria-hidden="true"></span>
+            <span class="btn-content" id="btn-content">Check Health</span>
+          </button>
+        </form>
 
-      <div id="status-banner" class="banner" role="status"></div>
+        <div class="chip-row">
+          <span class="chip-row-label">Try</span>
+          <button class="chip" type="button" data-repo="pallets/click">pallets/click</button>
+          <button class="chip" type="button" data-repo="encode/httpx">encode/httpx</button>
+          <button class="chip" type="button" data-repo="tiangolo/fastapi">tiangolo/fastapi</button>
+        </div>
 
-      <section id="result" aria-live="polite">
-        <div class="result-head">
-          <a id="repo-link" class="repo-link" href="#" target="_blank" rel="noopener noreferrer"></a>
-          <div class="badges-right">
-            <span id="cache-pill" class="pill meta"></span>
-            <span id="status-pill" class="pill"></span>
+        <div class="chip-row" id="recent-row" style="display: none;">
+          <span class="chip-row-label">Recent</span>
+          <span id="recent-list" style="display: inline-flex; gap: 7px; flex-wrap: wrap;"></span>
+        </div>
+
+        <div id="error-banner" class="error-banner" role="alert"></div>
+
+        <!-- Matching shimmer skeleton while loading -->
+        <div id="skeleton" aria-hidden="true">
+          <div style="display:flex;justify-content:space-between;margin-bottom:16px;">
+            <div class="skel" style="width:180px;height:26px;"></div>
+            <div class="skel" style="width:110px;height:26px;border-radius:999px;"></div>
+          </div>
+          <div class="skel" style="width:100%;height:108px;border-radius:14px;margin-bottom:16px;"></div>
+          <div class="groups">
+            <div class="skel" style="height:175px;border-radius:13px;"></div>
+            <div class="skel" style="height:175px;border-radius:13px;"></div>
+            <div class="skel" style="height:175px;border-radius:13px;"></div>
           </div>
         </div>
 
-        <div class="meter-box">
-          <div class="meter-top">
-            <div>
-              <span id="risk-number" class="risk-number">0%</span>
-              <span style="color: var(--muted); font-size: 0.9rem; margin-left: 8px;">90-day risk of going quiet (0 commits)</span>
+        <!-- Live Result -->
+        <section id="result" aria-live="polite">
+          <div class="result-head reveal">
+            <a id="repo-link" class="repo-link" href="#" target="_blank" rel="noopener noreferrer"></a>
+            <div class="badges-right">
+              <span id="cache-pill" class="pill meta"></span>
+              <span id="status-pill" class="pill"></span>
             </div>
-            <span id="model-label" style="color: var(--muted); font-size: 0.8rem; font-family: var(--mono);"></span>
           </div>
-          <div class="meter-track">
-            <div id="meter-marker" class="meter-marker" style="left: 0%;"></div>
-          </div>
-          <div class="meter-labels">
-            <span>0% Healthy</span>
-            <span>30% Watch</span>
-            <span>60% Ghost</span>
-            <span>100%</span>
-          </div>
-          <div id="note-box" class="note-box"></div>
-        </div>
 
-        <div class="groups">
-          <div class="group">
-            <h3>Commits &amp; Recency</h3>
-            <div id="g-commits"></div>
+          <div class="meter-box reveal">
+            <div class="meter-top">
+              <div class="risk-readout">
+                <span id="risk-number" class="risk-number">0.0%</span>
+                <span class="risk-caption">90-day risk of 0 commits</span>
+              </div>
+              <span id="model-label" style="color: var(--muted); font-size: 0.78rem; font-family: var(--mono);"></span>
+            </div>
+            <div class="meter-track">
+              <div id="meter-marker" class="meter-marker" style="left: 0%;"></div>
+            </div>
+            <div class="meter-labels">
+              <span>0% Healthy</span>
+              <span>30% Watch</span>
+              <span>60% Ghost</span>
+              <span>100%</span>
+            </div>
+            <div id="note-box" class="note-box"></div>
           </div>
-          <div class="group">
-            <h3>Contributors</h3>
-            <div id="g-contribs"></div>
-          </div>
-          <div class="group">
-            <h3>Issues &amp; PRs</h3>
-            <div id="g-issues"></div>
-          </div>
-        </div>
 
-        <div class="badge-box">
-          <div class="badge-box-head">
-            <strong>README Badge</strong>
-            <img id="badge-preview" alt="PulseCheck badge preview" height="20" />
+          <div class="groups reveal">
+            <div class="group">
+              <h3>Commits &amp; Recency</h3>
+              <div id="g-commits"></div>
+            </div>
+            <div class="group">
+              <h3>Contributors</h3>
+              <div id="g-contribs"></div>
+            </div>
+            <div class="group">
+              <h3>Issues &amp; PRs</h3>
+              <div id="g-issues"></div>
+            </div>
           </div>
-          <div class="snippet-row">
-            <code id="badge-snippet" class="snippet"></code>
-            <button id="copy-btn" class="btn-ghost" type="button">Copy Markdown</button>
+
+          <div class="badge-box reveal">
+            <div class="badge-box-head">
+              <strong>Embeddable README Badge</strong>
+              <img id="badge-preview" alt="PulseCheck badge preview" height="20" />
+            </div>
+            <div class="snippet-row">
+              <code id="badge-snippet" class="snippet"></code>
+              <button id="copy-btn" class="btn-ghost" type="button">
+                <svg id="copy-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+                  <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+                </svg>
+                <span id="copy-label">Copy Markdown</span>
+              </button>
+            </div>
           </div>
-        </div>
-      </section>
-    </div>
+        </section>
+      </div>
+    </main>
 
     <footer>
       Trained on 201 GitHub repos (<code>2026-07-01</code> holdout PR-AUC: <code>0.556</code> vs <code>0.477</code> baseline) ·
-      Results are cached for 30 min &amp; rate-limited to protect the shared GitHub API quota ·
+      30-min cache &amp; rate-limited to protect shared GitHub quota ·
       <a href="/docs" target="_blank" rel="noopener noreferrer">API Docs</a>
     </footer>
   </div>
 
   <script>
-    const form = document.getElementById("check-form");
+    const reducedMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+    /* ---------- 1. Text Decode Effect (Title) ---------- */
+    const TITLE_TARGET = "PulseCheck";
+    const GLYPHS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/#_-+*";
+    const titleEl = document.getElementById("decode-title");
+    let decodeTimer = null;
+
+    function runTextDecode(el, target) {
+      if (reducedMotion) {
+        el.textContent = target;
+        return;
+      }
+      if (decodeTimer) cancelAnimationFrame(decodeTimer);
+      const duration = 620;
+      const start = performance.now();
+
+      function tick(now) {
+        const progress = Math.min(1, (now - start) / duration);
+        const locked = Math.floor(progress * target.length);
+        let out = "";
+        for (let i = 0; i < target.length; i++) {
+          if (i < locked || progress >= 1) {
+            out += target[i];
+          } else {
+            out += GLYPHS[Math.floor(Math.random() * GLYPHS.length)];
+          }
+        }
+        el.textContent = out;
+        if (progress < 1) {
+          decodeTimer = requestAnimationFrame(tick);
+        }
+      }
+      decodeTimer = requestAnimationFrame(tick);
+    }
+
+    runTextDecode(titleEl, TITLE_TARGET);
+    document.getElementById("brand-mark").addEventListener("click", () => {
+      runTextDecode(titleEl, TITLE_TARGET);
+      triggerPulseDraw();
+    });
+
+    function triggerPulseDraw(state) {
+      const mark = document.getElementById("pulse-mark");
+      if (state) mark.setAttribute("data-state", state);
+      mark.classList.remove("is-drawing");
+      void mark.offsetWidth;
+      mark.classList.add("is-drawing");
+    }
+
+    /* ---------- 2. Dark Mode Circular Wipe + Toggle Squash ---------- */
+    const themeToggle = document.getElementById("theme-toggle");
+
+    function applyTheme(next) {
+      document.documentElement.setAttribute("data-theme", next);
+      try { localStorage.setItem("pc_theme", next); } catch (e) {}
+    }
+
+    themeToggle.addEventListener("click", () => {
+      const current = document.documentElement.getAttribute("data-theme") || "dark";
+      const next = current === "dark" ? "light" : "dark";
+
+      // Trigger tactile toggle squash-and-stretch
+      themeToggle.classList.remove("is-squashing");
+      void themeToggle.offsetWidth;
+      themeToggle.classList.add("is-squashing");
+
+      // Anchor circular wipe to the exact center of the toggle button
+      const rect = themeToggle.getBoundingClientRect();
+      const x = rect.left + rect.width / 2;
+      const y = rect.top + rect.height / 2;
+      const maxR = Math.hypot(
+        Math.max(x, window.innerWidth - x),
+        Math.max(y, window.innerHeight - y)
+      );
+
+      document.documentElement.style.setProperty("--wipe-x", x + "px");
+      document.documentElement.style.setProperty("--wipe-y", y + "px");
+      document.documentElement.style.setProperty("--wipe-r", Math.ceil(maxR) + "px");
+
+      if (!document.startViewTransition || reducedMotion) {
+        applyTheme(next);
+        return;
+      }
+
+      document.startViewTransition(() => {
+        applyTheme(next);
+      });
+    });
+
+    /* ---------- 3. Pointer-Tracked Spotlight Card ---------- */
+    const mainCard = document.getElementById("main-card");
+    mainCard.addEventListener("pointermove", (e) => {
+      const rect = mainCard.getBoundingClientRect();
+      mainCard.style.setProperty("--mx", (e.clientX - rect.left) + "px");
+      mainCard.style.setProperty("--my", (e.clientY - rect.top) + "px");
+    });
+
+    /* ---------- 4. Keyboard Shortcut ('/' to focus, Esc to blur) ---------- */
     const input = document.getElementById("repo-input");
+    window.addEventListener("keydown", (e) => {
+      const tag = (document.activeElement && document.activeElement.tagName) || "";
+      if (e.key === "/" && tag !== "INPUT" && tag !== "TEXTAREA") {
+        e.preventDefault();
+        input.focus();
+        input.select();
+      } else if (e.key === "Escape" && document.activeElement === input) {
+        input.blur();
+      }
+    });
+
+    /* ---------- 5. Button-to-Progress Morph ---------- */
+    const form = document.getElementById("check-form");
     const submitBtn = document.getElementById("submit-btn");
-    const banner = document.getElementById("status-banner");
-    const result = document.getElementById("result");
-    const copyBtn = document.getElementById("copy-btn");
+    const btnFill = document.getElementById("btn-fill");
+    const btnContent = document.getElementById("btn-content");
+    const errorBanner = document.getElementById("error-banner");
+    const skeleton = document.getElementById("skeleton");
+    const resultEl = document.getElementById("result");
+    let stageTimers = [];
+    let resetTimer = null;
 
-    function setBanner(type, text) {
-      banner.className = "banner";
-      banner.textContent = "";
-      if (!type) return;
-      banner.classList.add(type);
-      if (type === "loading") {
-        const sp = document.createElement("span");
-        sp.className = "spinner";
-        banner.appendChild(sp);
-      }
-      const msg = document.createElement("span");
-      msg.textContent = text;
-      banner.appendChild(msg);
-    }
-
-    function fillGroup(id, rows) {
-      const el = document.getElementById(id);
-      el.textContent = "";
-      for (const [label, value] of rows) {
-        const row = document.createElement("div");
-        row.className = "metric";
-        const k = document.createElement("span");
-        k.textContent = label;
-        const v = document.createElement("span");
-        v.textContent = String(value);
-        row.appendChild(k);
-        row.appendChild(v);
-        el.appendChild(row);
+    function clearButtonTimers() {
+      stageTimers.forEach(clearTimeout);
+      stageTimers = [];
+      if (resetTimer) {
+        clearTimeout(resetTimer);
+        resetTimer = null;
       }
     }
+
+    function setButtonIdle() {
+      clearButtonTimers();
+      submitBtn.disabled = false;
+      submitBtn.className = "action-btn";
+      btnFill.style.width = "0%";
+      btnContent.textContent = "Check Health";
+    }
+
+    function startButtonProgress() {
+      clearButtonTimers();
+      submitBtn.disabled = true;
+      submitBtn.className = "action-btn is-progress";
+      btnFill.style.width = "18%";
+      btnContent.textContent = "Resolving repo…";
+
+      stageTimers.push(setTimeout(() => {
+        btnFill.style.width = "52%";
+        btnContent.textContent = "Fetching GitHub…";
+      }, 420));
+
+      stageTimers.push(setTimeout(() => {
+        btnFill.style.width = "82%";
+        btnContent.textContent = "Scoring 13 clues…";
+      }, 1450));
+    }
+
+    function finishButtonSuccess() {
+      clearButtonTimers();
+      btnFill.style.width = "100%";
+      submitBtn.className = "action-btn is-done";
+
+      const svgNS = "http://www.w3.org/2000/svg";
+      const svg = document.createElementNS(svgNS, "svg");
+      svg.setAttribute("class", "btn-check");
+      svg.setAttribute("viewBox", "0 0 24 24");
+      svg.setAttribute("fill", "none");
+      svg.setAttribute("stroke", "currentColor");
+      svg.setAttribute("stroke-width", "3");
+      svg.setAttribute("stroke-linecap", "round");
+      svg.setAttribute("stroke-linejoin", "round");
+      const poly = document.createElementNS(svgNS, "polyline");
+      poly.setAttribute("points", "20 6 9 17 4 12");
+      svg.appendChild(poly);
+
+      btnContent.textContent = "";
+      btnContent.appendChild(svg);
+      const lbl = document.createElement("span");
+      lbl.textContent = "Checked";
+      btnContent.appendChild(lbl);
+
+      resetTimer = setTimeout(setButtonIdle, 1050);
+    }
+
+    function finishButtonError() {
+      clearButtonTimers();
+      btnFill.style.width = "0%";
+      submitBtn.className = "action-btn is-error";
+      btnContent.textContent = "Try Again";
+      submitBtn.disabled = false;
+      resetTimer = setTimeout(setButtonIdle, 1250);
+    }
+
+    /* ---------- 6. Rolling Numeric Counter (Tabular Numerals) ---------- */
+    function animateRiskCounter(el, targetPct) {
+      if (targetPct > 0 && targetPct < 1) {
+        el.textContent = "<1%";
+        return;
+      }
+      if (reducedMotion) {
+        el.textContent = targetPct.toFixed(1) + "%";
+        return;
+      }
+      const duration = 620;
+      const start = performance.now();
+      function step(now) {
+        const t = Math.min(1, (now - start) / duration);
+        const eased = 1 - Math.pow(1 - t, 3);
+        el.textContent = (targetPct * eased).toFixed(1) + "%";
+        if (t < 1) requestAnimationFrame(step);
+      }
+      requestAnimationFrame(step);
+    }
+
+    /* ---------- 7. Recent Checks History (localStorage) ---------- */
+    const RECENT_KEY = "pc_recent_repos";
 
     function statusClass(status) {
       if (status === "Healthy") return "healthy";
@@ -549,23 +1264,113 @@
       return "ghost";
     }
 
+    function loadRecent() {
+      try {
+        const arr = JSON.parse(localStorage.getItem(RECENT_KEY) || "[]");
+        return Array.isArray(arr) ? arr.slice(0, 4) : [];
+      } catch {
+        return [];
+      }
+    }
+
+    function saveRecent(repo, status) {
+      const next = [{ repo, status }, ...loadRecent().filter((r) => r.repo.toLowerCase() !== repo.toLowerCase())].slice(0, 4);
+      try { localStorage.setItem(RECENT_KEY, JSON.stringify(next)); } catch {}
+      renderRecent();
+    }
+
+    function renderRecent() {
+      const items = loadRecent();
+      const row = document.getElementById("recent-row");
+      const list = document.getElementById("recent-list");
+      list.textContent = "";
+      if (!items.length) {
+        row.style.display = "none";
+        return;
+      }
+      row.style.display = "flex";
+      for (const item of items) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "chip";
+        const dot = document.createElement("span");
+        dot.className = "chip-dot " + statusClass(item.status);
+        btn.appendChild(dot);
+        btn.appendChild(document.createTextNode(item.repo));
+        btn.addEventListener("click", () => {
+          input.value = item.repo;
+          runCheck(item.repo);
+        });
+        list.appendChild(btn);
+      }
+    }
+
+    /* ---------- 8. Metric Groups With Pace Spark-Bars ---------- */
+    function fillGroup(id, rows) {
+      const el = document.getElementById(id);
+      el.textContent = "";
+      for (const item of rows) {
+        const row = document.createElement("div");
+        row.className = "metric";
+
+        const label = document.createElement("span");
+        label.className = "metric-label";
+        label.textContent = item.label;
+
+        const right = document.createElement("span");
+        right.className = "metric-right";
+
+        if (typeof item.barPct === "number") {
+          const bar = document.createElement("span");
+          bar.className = "pace-bar" + (item.tone ? " " + item.tone : "");
+          const inner = document.createElement("span");
+          inner.style.width = "0%";
+          bar.appendChild(inner);
+          right.appendChild(bar);
+          requestAnimationFrame(() => {
+            requestAnimationFrame(() => {
+              inner.style.width = Math.max(2, Math.min(100, item.barPct)) + "%";
+            });
+          });
+        }
+
+        const val = document.createElement("span");
+        val.textContent = String(item.value);
+        right.appendChild(val);
+
+        row.appendChild(label);
+        row.appendChild(right);
+        el.appendChild(row);
+      }
+    }
+
+    /* ---------- 9. Render Full Result ---------- */
     function renderResult(data) {
+      const stClass = statusClass(data.status);
+      triggerPulseDraw(stClass);
+
       const repoLink = document.getElementById("repo-link");
       repoLink.textContent = data.repo + " ↗";
       repoLink.href = "https://github.com/" + data.repo;
 
       const statusPill = document.getElementById("status-pill");
       statusPill.textContent = data.status;
-      statusPill.className = "pill " + statusClass(data.status);
+      statusPill.className = "pill " + stClass;
 
-      const cachePill = document.getElementById("cache-pill");
       const ts = new Date(data.checked_at);
-      cachePill.textContent = (data.cached ? "Cached" : "Live") + " · " + ts.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+      document.getElementById("cache-pill").textContent =
+        (data.cached ? "Cached" : "Live") + " · " + ts.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
-      document.getElementById("risk-number").textContent =
-        data.risk_pct > 0 && data.risk_pct < 1 ? "<1%" : data.risk_pct.toFixed(1) + "%";
+      animateRiskCounter(document.getElementById("risk-number"), data.risk_pct);
       document.getElementById("model-label").textContent = data.model_name;
-      document.getElementById("meter-marker").style.left = Math.min(100, Math.max(0, data.risk_pct)) + "%";
+
+      const marker = document.getElementById("meter-marker");
+      marker.style.left = "0%";
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          marker.style.left = Math.min(100, Math.max(0, data.risk_pct)) + "%";
+        });
+      });
 
       const noteBox = document.getElementById("note-box");
       if (data.note) {
@@ -576,43 +1381,71 @@
       }
 
       const f = data.features;
+      // Monthly run-rate normalization for commit & contributor pace bars
+      const cRates = [f.commits_30d, f.commits_90d / 3, f.commits_180d / 6];
+      const maxCRate = Math.max(1, ...cRates);
+      const pRates = [f.contributors_30d, f.contributors_90d / 3, f.contributors_180d / 6];
+      const maxPRate = Math.max(1, ...pRates);
+
+      const trendTone = f.commit_trend_ratio >= 0.85 ? "healthy" : (f.commit_trend_ratio >= 0.4 ? "watch" : "ghost");
+      const recencyTone = f.days_since_last_commit <= 14 ? "healthy" : (f.days_since_last_commit <= 45 ? "watch" : "ghost");
+      const closePct = Math.round(Number(f.issue_close_ratio_90d) * 100);
+      const closeTone = closePct >= 45 ? "healthy" : (closePct >= 20 ? "watch" : "ghost");
+
       fillGroup("g-commits", [
-        ["Last 30 days", f.commits_30d],
-        ["Last 90 days", f.commits_90d],
-        ["Last 180 days", f.commits_180d],
-        ["Days since last", Number(f.days_since_last_commit).toFixed(1) + "d"],
-        ["Trend ratio", Number(f.commit_trend_ratio).toFixed(2) + "x"],
+        { label: "Last 30d", value: f.commits_30d, barPct: (cRates[0] / maxCRate) * 100, tone: stClass },
+        { label: "Last 90d", value: f.commits_90d, barPct: (cRates[1] / maxCRate) * 100 },
+        { label: "Last 180d", value: f.commits_180d, barPct: (cRates[2] / maxCRate) * 100 },
+        { label: "Days since last", value: Number(f.days_since_last_commit).toFixed(1) + "d", barPct: Math.max(0, 100 - (f.days_since_last_commit / 90) * 100), tone: recencyTone },
+        { label: "Trend ratio", value: Number(f.commit_trend_ratio).toFixed(2) + "x", barPct: Math.min(100, (f.commit_trend_ratio / 2) * 100), tone: trendTone },
       ]);
 
       fillGroup("g-contribs", [
-        ["Last 30 days", f.contributors_30d],
-        ["Last 90 days", f.contributors_90d],
-        ["Last 180 days", f.contributors_180d],
+        { label: "Last 30d", value: f.contributors_30d, barPct: (pRates[0] / maxPRate) * 100, tone: stClass },
+        { label: "Last 90d", value: f.contributors_90d, barPct: (pRates[1] / maxPRate) * 100 },
+        { label: "Last 180d", value: f.contributors_180d, barPct: (pRates[2] / maxPRate) * 100 },
       ]);
 
       fillGroup("g-issues", [
-        ["Open issues", f.open_issues_at_cutoff],
-        ["Open PRs", f.open_prs_at_cutoff],
-        ["Opened (90d)", f.issues_opened_90d],
-        ["Closed (90d)", f.issues_closed_90d],
-        ["Close ratio (90d)", (Number(f.issue_close_ratio_90d) * 100).toFixed(0) + "%"],
+        { label: "Open issues", value: f.open_issues_at_cutoff },
+        { label: "Open PRs", value: f.open_prs_at_cutoff },
+        { label: "Opened (90d)", value: f.issues_opened_90d },
+        { label: "Closed (90d)", value: f.issues_closed_90d },
+        { label: "Close ratio", value: closePct + "%", barPct: closePct, tone: closeTone },
       ]);
 
       const badgePath = "/badge/" + data.repo + ".svg";
       const badgeUrl = window.location.origin + badgePath;
       document.getElementById("badge-preview").src = badgePath;
       document.getElementById("badge-snippet").textContent = `![PulseCheck](${badgeUrl})`;
-      copyBtn.textContent = "Copy Markdown";
+      resetCopyButton();
 
-      result.style.display = "block";
+      resultEl.classList.remove("is-revealed");
+      resultEl.classList.add("is-visible");
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => resultEl.classList.add("is-revealed"));
+      });
+
+      // Keep shareable deep link in address bar without reloading
+      const shareUrl = new URL(window.location.href);
+      shareUrl.searchParams.set("repo", data.repo);
+      window.history.replaceState({}, "", shareUrl.toString());
+
+      saveRecent(data.repo, data.status);
     }
 
+    /* ---------- 10. Fetch Controller ---------- */
     async function runCheck(repoRaw) {
       const value = repoRaw.trim();
-      if (!value) return;
-      submitBtn.disabled = true;
-      result.style.display = "none";
-      setBanner("loading", "Analyzing the last 180 days on GitHub…");
+      if (!value) {
+        input.focus();
+        return;
+      }
+
+      errorBanner.classList.remove("is-visible");
+      resultEl.classList.remove("is-visible", "is-revealed");
+      skeleton.classList.add("is-visible");
+      startButtonProgress();
 
       try {
         const resp = await fetch("/predict", {
@@ -621,16 +1454,21 @@
           body: JSON.stringify({ repo_url: value }),
         });
         const data = await resp.json().catch(() => ({}));
+        skeleton.classList.remove("is-visible");
+
         if (!resp.ok) {
-          setBanner("error", data.detail || `Request failed (HTTP ${resp.status}).`);
+          errorBanner.textContent = data.detail || `Request failed (HTTP ${resp.status}).`;
+          errorBanner.classList.add("is-visible");
+          finishButtonError();
           return;
         }
-        setBanner(null, "");
+        finishButtonSuccess();
         renderResult(data);
-      } catch (err) {
-        setBanner("error", "Could not reach the PulseCheck server. Please try again.");
-      } finally {
-        submitBtn.disabled = false;
+      } catch {
+        skeleton.classList.remove("is-visible");
+        errorBanner.textContent = "Could not reach the PulseCheck server. Please try again.";
+        errorBanner.classList.add("is-visible");
+        finishButtonError();
       }
     }
 
@@ -639,23 +1477,66 @@
       runCheck(input.value);
     });
 
-    document.querySelectorAll(".chip").forEach((chip) => {
+    document.querySelectorAll(".chip[data-repo]").forEach((chip) => {
       chip.addEventListener("click", () => {
         input.value = chip.dataset.repo;
         runCheck(chip.dataset.repo);
       });
     });
 
+    /* ---------- 11. Copy Button Checkmark Morph ---------- */
+    const copyBtn = document.getElementById("copy-btn");
+    const copyLabel = document.getElementById("copy-label");
+    const copyIcon = document.getElementById("copy-icon");
+
+    function setCopySvg(isCheck) {
+      const svgNS = "http://www.w3.org/2000/svg";
+      copyIcon.textContent = "";
+      if (isCheck) {
+        const poly = document.createElementNS(svgNS, "polyline");
+        poly.setAttribute("points", "20 6 9 17 4 12");
+        copyIcon.appendChild(poly);
+      } else {
+        const rect = document.createElementNS(svgNS, "rect");
+        rect.setAttribute("x", "9");
+        rect.setAttribute("y", "9");
+        rect.setAttribute("width", "13");
+        rect.setAttribute("height", "13");
+        rect.setAttribute("rx", "2");
+        rect.setAttribute("ry", "2");
+        const path = document.createElementNS(svgNS, "path");
+        path.setAttribute("d", "M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1");
+        copyIcon.appendChild(rect);
+        copyIcon.appendChild(path);
+      }
+    }
+
+    function resetCopyButton() {
+      copyBtn.classList.remove("is-copied");
+      copyLabel.textContent = "Copy Markdown";
+      setCopySvg(false);
+    }
+
     copyBtn.addEventListener("click", async () => {
       const snippet = document.getElementById("badge-snippet").textContent;
       try {
         await navigator.clipboard.writeText(snippet);
-        copyBtn.textContent = "Copied!";
-        setTimeout(() => { copyBtn.textContent = "Copy Markdown"; }, 1800);
+        copyBtn.classList.add("is-copied");
+        copyLabel.textContent = "Copied";
+        setCopySvg(true);
+        setTimeout(resetCopyButton, 1800);
       } catch {
-        copyBtn.textContent = "Select & Copy";
+        copyLabel.textContent = "Select & Copy";
       }
     });
+
+    /* ---------- Init: Recent Strip + Shareable ?repo= Deep Link ---------- */
+    renderRecent();
+    const initialRepo = new URLSearchParams(window.location.search).get("repo");
+    if (initialRepo) {
+      input.value = initialRepo;
+      runCheck(initialRepo);
+    }
   </script>
 </body>
 </html>
