@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import os
 import re
+import time
 from datetime import datetime, timedelta, timezone
+from threading import Lock
 from urllib.parse import urlparse
 
 import requests
@@ -13,9 +15,40 @@ from dotenv import load_dotenv
 load_dotenv()
 
 GITHUB_API_BASE = "https://api.github.com"
-MAX_PAGES = 10
+MAX_PAGES = int(os.getenv("GITHUB_MAX_PAGES", "6"))
 REQUEST_TIMEOUT = 20
+# Stop making live calls before the token hits zero so personal workflows stay safe
+RATE_LIMIT_RESERVE = int(os.getenv("GITHUB_RATE_LIMIT_RESERVE", "200"))
 VALID_SEGMENT_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
+
+_rate_lock = Lock()
+_rate_state: dict[str, int | None] = {"remaining": None, "reset_ts": None}
+
+
+def get_github_rate_state() -> dict[str, int | None]:
+    """Return the most recently observed GitHub API rate-limit metadata."""
+    with _rate_lock:
+        return dict(_rate_state)
+
+
+def _check_rate_reserve() -> None:
+    with _rate_lock:
+        remaining = _rate_state["remaining"]
+        reset_ts = _rate_state["reset_ts"]
+    if remaining is None or reset_ts is None:
+        return
+    now = int(time.time())
+    if now >= reset_ts:
+        with _rate_lock:
+            _rate_state["remaining"] = None
+            _rate_state["reset_ts"] = None
+        return
+    if remaining <= RATE_LIMIT_RESERVE:
+        wait_s = max(1, reset_ts - now)
+        raise GitHubRateLimitError(
+            f"GitHub API quota safety reserve reached ({remaining} calls left). "
+            f"Try again in ~{max(1, wait_s // 60)} min."
+        )
 
 
 class InvalidRepoError(ValueError):
@@ -93,10 +126,21 @@ def _make_session() -> requests.Session:
 def _github_get(
     session: requests.Session, url: str, params: dict | None = None
 ) -> requests.Response:
+    _check_rate_reserve()
     try:
         resp = session.get(url, params=params, timeout=REQUEST_TIMEOUT)
     except requests.RequestException as exc:
         raise GitHubAPIError(f"Could not reach GitHub API: {exc}") from exc
+
+    rem_hdr = resp.headers.get("X-RateLimit-Remaining")
+    reset_hdr = resp.headers.get("X-RateLimit-Reset")
+    if rem_hdr is not None and reset_hdr is not None:
+        try:
+            with _rate_lock:
+                _rate_state["remaining"] = int(rem_hdr)
+                _rate_state["reset_ts"] = int(reset_hdr)
+        except ValueError:
+            pass
 
     if resp.status_code == 404:
         raise RepoNotFoundError("Repository not found or is private on GitHub.")

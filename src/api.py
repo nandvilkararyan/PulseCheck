@@ -1,9 +1,11 @@
-"""FastAPI service for PulseCheck repository health predictions and SVG badges."""
+"""FastAPI service for PulseCheck web UI, repository health predictions, and SVG badges."""
 
 from __future__ import annotations
 
 import html
+import os
 import time
+from collections import deque
 from contextlib import asynccontextmanager
 from pathlib import Path
 from threading import Lock
@@ -11,24 +13,44 @@ from typing import Any
 
 import joblib
 import numpy as np
-from fastapi import FastAPI, HTTPException, Response
+from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from src.live_features import (
+    MAX_PAGES,
     GitHubAPIError,
     GitHubRateLimitError,
     InvalidRepoError,
     RepoNotFoundError,
     fetch_live_features,
+    get_github_rate_state,
     parse_repo_identifier,
 )
 
 MODEL_PATH = Path("models/churn_model.joblib")
-CACHE_TTL_SECONDS = 600  # 10 minutes
+INDEX_HTML_PATH = Path(__file__).parent / "static" / "index.html"
 
-# Simple in-memory TTL cache: { "owner/repo": (expires_at_monotonic, payload_dict) }
+# Token-preservation settings (all configurable via environment variables)
+CACHE_TTL_SECONDS = int(os.getenv("CACHE_TTL_SECONDS", "1800"))  # 30 minutes
+NEGATIVE_CACHE_TTL_SECONDS = int(os.getenv("NEGATIVE_CACHE_TTL_SECONDS", "300"))  # 5 min for 404s
+MAX_CACHE_ENTRIES = int(os.getenv("MAX_CACHE_ENTRIES", "500"))
+IP_RATE_LIMIT_PER_MIN = int(os.getenv("IP_RATE_LIMIT_PER_MIN", "10"))
+GLOBAL_LIVE_CHECKS_PER_HOUR = int(os.getenv("GLOBAL_LIVE_CHECKS_PER_HOUR", "150"))
+
+# Bounded TTL cache: { key: (expires_at_monotonic, payload_dict) }
 _cache: dict[str, tuple[float, dict[str, Any]]] = {}
+_not_found_cache: dict[str, float] = {}
 _cache_lock = Lock()
+
+# Per-repo in-flight locks so concurrent cold requests coalesce into ONE GitHub fetch
+_inflight_locks: dict[str, Lock] = {}
+_inflight_guard = Lock()
+
+# Sliding-window rate limiters (apply ONLY to uncached live GitHub fetches)
+_ip_hits: dict[str, deque[float]] = {}
+_global_hits: deque[float] = deque()
+_limiter_lock = Lock()
 
 
 class PredictRequest(BaseModel):
@@ -67,12 +89,18 @@ def _status_color(status: str) -> str:
     return "#cf222e"
 
 
+def _format_pct_label(risk_pct: float) -> str:
+    if 0.0 < risk_pct < 1.0:
+        return "<1%"
+    return f"{round(risk_pct)}%"
+
+
 def _render_badge_svg(status: str, risk_pct: float) -> str:
     left_text = "PulseCheck"
-    right_text = f"{status} · {round(risk_pct)}%"
+    right_text = f"{status} · {_format_pct_label(risk_pct)}"
 
     left_w = max(78, len(left_text) * 7 + 16)
-    right_w = max(90, int(len(right_text) * 6.8) + 18)
+    right_w = max(92, int(len(right_text) * 6.8) + 18)
     total_w = left_w + right_w
     color = _status_color(status)
 
@@ -103,64 +131,181 @@ def _render_badge_svg(status: str, risk_pct: float) -> str:
     )
 
 
-def _predict_repo(owner: str, repo: str, artifact: dict[str, Any]) -> PredictResponse:
+def _client_ip(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for")
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
+def _get_repo_lock(cache_key: str) -> Lock:
+    with _inflight_guard:
+        lock = _inflight_locks.get(cache_key)
+        if lock is None:
+            if len(_inflight_locks) > MAX_CACHE_ENTRIES * 2:
+                # Only prune unlocked entries
+                stale_keys = [k for k, lk in _inflight_locks.items() if not lk.locked()]
+                for k in stale_keys[:MAX_CACHE_ENTRIES]:
+                    _inflight_locks.pop(k, None)
+            lock = Lock()
+            _inflight_locks[cache_key] = lock
+        return lock
+
+
+def _prune_cache_unlocked(now_mono: float) -> None:
+    expired = [k for k, (exp, _) in _cache.items() if exp <= now_mono]
+    for k in expired:
+        _cache.pop(k, None)
+
+    while len(_cache) >= MAX_CACHE_ENTRIES:
+        oldest_key = min(_cache.items(), key=lambda item: item[1][0])[0]
+        _cache.pop(oldest_key, None)
+
+    expired_nf = [k for k, exp in _not_found_cache.items() if exp <= now_mono]
+    for k in expired_nf:
+        _not_found_cache.pop(k, None)
+
+
+def _check_and_record_live_quota(ip: str) -> None:
+    now = time.monotonic()
+    minute_ago = now - 60.0
+    hour_ago = now - 3600.0
+
+    with _limiter_lock:
+        # 1. Global hourly live-check circuit breaker (protects shared GITHUB_TOKEN)
+        while _global_hits and _global_hits[0] <= hour_ago:
+            _global_hits.popleft()
+        if len(_global_hits) >= GLOBAL_LIVE_CHECKS_PER_HOUR:
+            retry_after = max(1, int(3600.0 - (now - _global_hits[0])))
+            raise HTTPException(
+                status_code=429,
+                detail="Hourly live check limit reached to protect the shared GitHub API quota. Cached repos still work — try again shortly.",
+                headers={"Retry-After": str(retry_after)},
+            )
+
+        # 2. Per-IP sliding-window limit (uncached checks only)
+        if len(_ip_hits) > 2000:
+            stale_ips = [k for k, q in _ip_hits.items() if not q or q[-1] <= minute_ago]
+            for k in stale_ips:
+                _ip_hits.pop(k, None)
+
+        dq = _ip_hits.setdefault(ip, deque())
+        while dq and dq[0] <= minute_ago:
+            dq.popleft()
+        if len(dq) >= IP_RATE_LIMIT_PER_MIN:
+            retry_after = max(1, int(60.0 - (now - dq[0])))
+            raise HTTPException(
+                status_code=429,
+                detail=f"Rate limit exceeded ({IP_RATE_LIMIT_PER_MIN} new repo checks/min). Wait {retry_after}s and retry.",
+                headers={"Retry-After": str(retry_after)},
+            )
+
+        dq.append(now)
+        _global_hits.append(now)
+
+
+def _predict_repo(
+    owner: str, repo: str, artifact: dict[str, Any], client_ip: str
+) -> PredictResponse:
     cache_key = f"{owner}/{repo}".lower()
     now_mono = time.monotonic()
 
+    stale_payload: dict[str, Any] | None = None
     with _cache_lock:
         entry = _cache.get(cache_key)
-        if entry is not None and entry[0] > now_mono:
-            return PredictResponse(**{**entry[1], "cached": True})
+        if entry is not None:
+            if entry[0] > now_mono:
+                return PredictResponse(**{**entry[1], "cached": True})
+            stale_payload = entry[1]
+        nf_exp = _not_found_cache.get(cache_key)
+        if nf_exp is not None and nf_exp > now_mono:
+            raise HTTPException(
+                status_code=404,
+                detail="Repository not found or is private on GitHub (cached).",
+            )
 
-    try:
-        live = fetch_live_features(owner, repo)
-    except RepoNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except GitHubRateLimitError as exc:
-        raise HTTPException(status_code=429, detail=str(exc)) from exc
-    except GitHubAPIError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    # Singleflight: coalesce concurrent uncached calls for the same repo
+    repo_lock = _get_repo_lock(cache_key)
+    with repo_lock:
+        now_mono = time.monotonic()
+        with _cache_lock:
+            entry = _cache.get(cache_key)
+            if entry is not None and entry[0] > now_mono:
+                return PredictResponse(**{**entry[1], "cached": True})
+            nf_exp = _not_found_cache.get(cache_key)
+            if nf_exp is not None and nf_exp > now_mono:
+                raise HTTPException(
+                    status_code=404,
+                    detail="Repository not found or is private on GitHub (cached).",
+                )
 
-    features = live["features"]
-    notes: list[str] = []
-    if live["truncated"]:
-        notes.append(
-            "Repository exceeded pagination cap (10 pages/endpoint); counts reflect most recent items."
-        )
+        # Enforce per-IP & global budgets only when we actually need GitHub API
+        try:
+            _check_and_record_live_quota(client_ip)
+            live = fetch_live_features(owner, repo)
+        except RepoNotFoundError as exc:
+            with _cache_lock:
+                _prune_cache_unlocked(time.monotonic())
+                _not_found_cache[cache_key] = time.monotonic() + NEGATIVE_CACHE_TTL_SECONDS
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except (GitHubRateLimitError, HTTPException) as exc:
+            if stale_payload is not None:
+                fallback_note = (stale_payload.get("note") or "").strip()
+                suffix = "Serving last cached result while GitHub rate limit recovers."
+                note = f"{fallback_note} {suffix}".strip()
+                return PredictResponse(**{**stale_payload, "cached": True, "note": note})
+            if isinstance(exc, HTTPException):
+                raise
+            raise HTTPException(status_code=429, detail=str(exc)) from exc
+        except GitHubAPIError as exc:
+            if stale_payload is not None:
+                fallback_note = (stale_payload.get("note") or "").strip()
+                suffix = "Serving last cached result because GitHub API was unreachable."
+                note = f"{fallback_note} {suffix}".strip()
+                return PredictResponse(**{**stale_payload, "cached": True, "note": note})
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
 
-    # Short-circuit out-of-distribution repos (model was trained only on commits_90d >= 1)
-    if live["commits_90d"] == 0:
-        risk = 0.99
-        status = "Going Ghost"
-        notes.append(
-            "0 commits in the last 90 days (already inactive; outside active-repo training domain)."
-        )
-    else:
-        feature_cols: list[str] = artifact["feature_cols"]
-        model = artifact["model"]
-        X_row = np.array([[float(features[col]) for col in feature_cols]], dtype=float)
-        risk = float(model.predict_proba(X_row)[0, 1])
-        status = _classify_status(risk)
+        features = live["features"]
+        notes: list[str] = []
+        if live["truncated"]:
+            notes.append(
+                f"Repository exceeded pagination cap ({MAX_PAGES} pages/endpoint); counts reflect most recent items."
+            )
 
-    payload: dict[str, Any] = {
-        "repo": live["full_name"],
-        "churn_risk": round(risk, 4),
-        "risk_pct": round(risk * 100.0, 1),
-        "status": status,
-        "model_name": artifact["model_name"],
-        "features": features,
-        "note": " ".join(notes) if notes else None,
-        "cached": False,
-        "checked_at": live["checked_at"],
-    }
+        # Short-circuit out-of-distribution repos (model was trained only on commits_90d >= 1)
+        if live["commits_90d"] == 0:
+            risk = 0.99
+            status = "Going Ghost"
+            notes.append(
+                "0 commits in the last 90 days (already inactive; outside active-repo training domain)."
+            )
+        else:
+            feature_cols: list[str] = artifact["feature_cols"]
+            model = artifact["model"]
+            X_row = np.array([[float(features[col]) for col in feature_cols]], dtype=float)
+            risk = float(model.predict_proba(X_row)[0, 1])
+            status = _classify_status(risk)
 
-    canonical_key = live["full_name"].lower()
-    expires_at = time.monotonic() + CACHE_TTL_SECONDS
-    with _cache_lock:
-        _cache[cache_key] = (expires_at, payload)
-        _cache[canonical_key] = (expires_at, payload)
+        payload: dict[str, Any] = {
+            "repo": live["full_name"],
+            "churn_risk": round(risk, 4),
+            "risk_pct": round(risk * 100.0, 1),
+            "status": status,
+            "model_name": artifact["model_name"],
+            "features": features,
+            "note": " ".join(notes) if notes else None,
+            "cached": False,
+            "checked_at": live["checked_at"],
+        }
 
-    return PredictResponse(**payload)
+        canonical_key = live["full_name"].lower()
+        expires_at = time.monotonic() + CACHE_TTL_SECONDS
+        with _cache_lock:
+            _prune_cache_unlocked(time.monotonic())
+            _cache[cache_key] = (expires_at, payload)
+            _cache[canonical_key] = (expires_at, payload)
+
+        return PredictResponse(**payload)
 
 
 @asynccontextmanager
@@ -176,37 +321,53 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="PulseCheck API",
     description="Predicts whether an active GitHub repository is likely to go quiet in the next 90 days.",
-    version="1.0.0",
+    version="1.1.0",
     lifespan=lifespan,
 )
 
 
+@app.get("/", include_in_schema=False)
+def web_ui() -> FileResponse:
+    return FileResponse(INDEX_HTML_PATH, media_type="text/html")
+
+
 @app.get("/health")
-def health() -> dict[str, str]:
+def health() -> dict[str, Any]:
     artifact = app.state.artifact
-    return {"status": "ok", "model": artifact["model_name"]}
+    rate = get_github_rate_state()
+    with _cache_lock:
+        cache_size = len(_cache)
+    return {
+        "status": "ok",
+        "model": artifact["model_name"],
+        "cache_entries": cache_size,
+        "cache_ttl_seconds": CACHE_TTL_SECONDS,
+        "github_rate_remaining": rate["remaining"],
+    }
 
 
 @app.post("/predict", response_model=PredictResponse)
-def predict(req: PredictRequest) -> PredictResponse:
+def predict(req: PredictRequest, request: Request) -> PredictResponse:
     try:
         owner, repo = parse_repo_identifier(req.repo_url)
     except InvalidRepoError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return _predict_repo(owner, repo, app.state.artifact)
+    return _predict_repo(owner, repo, app.state.artifact, _client_ip(request))
 
 
 @app.get("/badge/{owner}/{repo}.svg")
-def badge(owner: str, repo: str) -> Response:
+def badge(owner: str, repo: str, request: Request) -> Response:
     try:
         clean_owner, clean_repo = parse_repo_identifier(f"{owner}/{repo}")
     except InvalidRepoError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    pred = _predict_repo(clean_owner, clean_repo, app.state.artifact)
+    pred = _predict_repo(clean_owner, clean_repo, app.state.artifact, _client_ip(request))
     svg = _render_badge_svg(pred.status, pred.risk_pct)
     return Response(
         content=svg,
         media_type="image/svg+xml",
-        headers={"Cache-Control": f"public, max-age={CACHE_TTL_SECONDS}"},
+        headers={
+            "Cache-Control": f"public, max-age={CACHE_TTL_SECONDS}, stale-while-revalidate=3600"
+        },
     )

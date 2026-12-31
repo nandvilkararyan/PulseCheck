@@ -118,7 +118,7 @@ Trained in [notebooks/02_lstm_autoencoder.ipynb](notebooks/02_lstm_autoencoder.i
    ```bash
    docker compose up --build
    ```
-3. Open Swagger UI at `http://localhost:8000/docs`, or test from the terminal:
+3. Open the **PulseCheck web UI** at `http://localhost:8000/` (or Swagger docs at `http://localhost:8000/docs`), or test from the terminal:
    ```bash
    curl http://localhost:8000/health
 
@@ -128,6 +128,21 @@ Trained in [notebooks/02_lstm_autoencoder.ipynb](notebooks/02_lstm_autoencoder.i
 
    curl http://localhost:8000/badge/pallets/click.svg
    ```
+
+### Deploy as a Public Website (Stateless Container)
+
+The live web UI (`GET /`), `/predict`, and `/badge/{owner}/{repo}.svg` talk directly to the GitHub API and `models/churn_model.joblib` — **PostgreSQL is not required in production.**
+
+Deploy straight from this repository's `Dockerfile` on **Render** (Web Service) or **Hugging Face Spaces** (Docker SDK):
+1. Connect this GitHub repo.
+2. Add environment variable **`GITHUB_TOKEN`** in the host's secrets dashboard (public-repo read-only).
+3. On Hugging Face Spaces, set `PORT=7860` (Render injects `PORT` automatically).
+
+**Built-in GitHub token safeguards:**
+- 30-min bounded TTL cache (`CACHE_TTL_SECONDS=1800`, `MAX_CACHE_ENTRIES=500`) + 5-min negative cache for `404`s
+- Singleflight per-repo locks (concurrent cold requests share **1** GitHub API fetch)
+- Per-IP rate limit (`IP_RATE_LIMIT_PER_MIN=10` uncached checks/min) + global hourly circuit breaker (`GLOBAL_LIVE_CHECKS_PER_HOUR=150`)
+- Live pagination cap (`GITHUB_MAX_PAGES=6`) + GitHub quota safety reserve (`GITHUB_RATE_LIMIT_RESERVE=200`) + stale-cache fallback on `429`/network errors
 
 Example `/predict` response:
 
