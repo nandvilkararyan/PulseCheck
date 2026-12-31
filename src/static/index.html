@@ -716,6 +716,77 @@
       display: none;
     }
 
+    /* ---------- Top-3 SHAP Drivers Panel ---------- */
+    .drivers-box {
+      margin-top: 14px;
+      padding-top: 13px;
+      border-top: 1px solid var(--border);
+    }
+
+    .drivers-title {
+      font-size: 0.72rem;
+      font-family: var(--mono);
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--muted);
+      margin-bottom: 9px;
+    }
+
+    .driver-row {
+      display: grid;
+      grid-template-columns: minmax(140px, 1.4fr) auto 72px;
+      align-items: center;
+      gap: 10px;
+      padding: 4px 0;
+      font-size: 0.84rem;
+    }
+
+    .driver-label { color: var(--text-soft); }
+    .driver-val {
+      font-family: var(--mono);
+      font-variant-numeric: tabular-nums;
+      font-weight: 600;
+      font-size: 0.8rem;
+      text-align: right;
+    }
+    .driver-val.increases_risk { color: var(--ghost); }
+    .driver-val.reduces_risk   { color: var(--healthy); }
+
+    .driver-bar {
+      width: 72px;
+      height: 6px;
+      border-radius: 999px;
+      background: var(--track-bg);
+      overflow: hidden;
+    }
+    .driver-bar > span {
+      display: block;
+      height: 100%;
+      width: 0%;
+      border-radius: 999px;
+      transition: width 0.55s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .driver-bar.increases_risk > span { background: var(--ghost); }
+    .driver-bar.reduces_risk > span   { background: var(--healthy); }
+
+    .repo-meta-pills {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      margin-top: 6px;
+    }
+
+    .meta-tag {
+      font-family: var(--mono);
+      font-size: 0.72rem;
+      color: var(--muted);
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 2px 7px;
+    }
+
     /* ---------- 13 Clues Cards + Mini Pace Bars ---------- */
     .groups {
       display: grid;
@@ -885,7 +956,7 @@
     <div class="topbar">
       <div class="status-dot-label">
         <span class="live-dot" aria-hidden="true"></span>
-        <span>v1.1 · LogReg PR-AUC 0.556</span>
+        <span>v2.0 · Calibrated LogReg · Holdout PR-AUC 0.599</span>
       </div>
 
       <button
@@ -944,7 +1015,7 @@
           <span class="chip-row-label">Try</span>
           <button class="chip" type="button" data-repo="pallets/click">pallets/click</button>
           <button class="chip" type="button" data-repo="encode/httpx">encode/httpx</button>
-          <button class="chip" type="button" data-repo="tiangolo/fastapi">tiangolo/fastapi</button>
+          <button class="chip" type="button" data-repo="fastapi/fastapi">fastapi/fastapi</button>
         </div>
 
         <div class="chip-row" id="recent-row" style="display: none;">
@@ -971,7 +1042,10 @@
         <!-- Live Result -->
         <section id="result" aria-live="polite">
           <div class="result-head reveal">
-            <a id="repo-link" class="repo-link" href="#" target="_blank" rel="noopener noreferrer"></a>
+            <div>
+              <a id="repo-link" class="repo-link" href="#" target="_blank" rel="noopener noreferrer"></a>
+              <div class="repo-meta-pills" id="repo-meta-pills"></div>
+            </div>
             <div class="badges-right">
               <span id="cache-pill" class="pill meta"></span>
               <span id="status-pill" class="pill"></span>
@@ -982,7 +1056,7 @@
             <div class="meter-top">
               <div class="risk-readout">
                 <span id="risk-number" class="risk-number">0.0%</span>
-                <span class="risk-caption">90-day risk of 0 commits</span>
+                <span class="risk-caption">90-day risk of 0 human commits &amp; PR merges</span>
               </div>
               <span id="model-label" style="color: var(--muted); font-size: 0.78rem; font-family: var(--mono);"></span>
             </div>
@@ -995,20 +1069,24 @@
               <span>60% Ghost</span>
               <span>100%</span>
             </div>
+            <div id="drivers-box" class="drivers-box" style="display: none;">
+              <div class="drivers-title">Why this score? (Top SHAP Drivers)</div>
+              <div id="drivers-list"></div>
+            </div>
             <div id="note-box" class="note-box"></div>
           </div>
 
           <div class="groups reveal">
             <div class="group">
-              <h3>Commits &amp; Recency</h3>
+              <h3>Commits &amp; Bots</h3>
               <div id="g-commits"></div>
             </div>
             <div class="group">
-              <h3>Contributors</h3>
+              <h3>Contributors &amp; Bus Factor</h3>
               <div id="g-contribs"></div>
             </div>
             <div class="group">
-              <h3>Issues &amp; PRs</h3>
+              <h3>Issues, PRs &amp; Releases</h3>
               <div id="g-issues"></div>
             </div>
           </div>
@@ -1034,8 +1112,8 @@
     </main>
 
     <footer>
-      Trained on 201 GitHub repos (<code>2026-07-01</code> holdout PR-AUC: <code>0.556</code> vs <code>0.477</code> baseline) ·
-      30-min cache &amp; rate-limited to protect shared GitHub quota ·
+      Trained on 1,199 multi-tier GitHub repos (<code>2,333</code> cutoffs · <code>2026-07-01</code> PR-AUC <code>0.599</code> LogReg / <code>0.635</code> XGBoost) ·
+      30-min cache &amp; GraphQL quota guard ·
       <a href="/docs" target="_blank" rel="noopener noreferrer">API Docs</a>
     </footer>
   </div>
@@ -1353,6 +1431,20 @@
       repoLink.textContent = data.repo + " ↗";
       repoLink.href = "https://github.com/" + data.repo;
 
+      const metaPills = document.getElementById("repo-meta-pills");
+      metaPills.textContent = "";
+      const fmtStars = (n) => (n >= 1000 ? (n / 1000).toFixed(1) + "k ★" : n + " ★");
+      const tags = [];
+      if (data.primary_language && data.primary_language !== "Unknown") tags.push(data.primary_language);
+      if (typeof data.stars === "number") tags.push(fmtStars(data.stars));
+      if (data.star_tier && data.star_tier !== "unknown") tags.push(data.star_tier + " tier");
+      for (const t of tags) {
+        const span = document.createElement("span");
+        span.className = "meta-tag";
+        span.textContent = t;
+        metaPills.appendChild(span);
+      }
+
       const statusPill = document.getElementById("status-pill");
       statusPill.textContent = data.status;
       statusPill.className = "pill " + stClass;
@@ -1362,7 +1454,7 @@
         (data.cached ? "Cached" : "Live") + " · " + ts.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
       animateRiskCounter(document.getElementById("risk-number"), data.risk_pct);
-      document.getElementById("model-label").textContent = data.model_name;
+      document.getElementById("model-label").textContent = data.model_name + " v" + (data.model_version || "2.0");
 
       const marker = document.getElementById("meter-marker");
       marker.style.left = "0%";
@@ -1371,6 +1463,44 @@
           marker.style.left = Math.min(100, Math.max(0, data.risk_pct)) + "%";
         });
       });
+
+      // Top-3 SHAP drivers
+      const driversBox = document.getElementById("drivers-box");
+      const driversList = document.getElementById("drivers-list");
+      driversList.textContent = "";
+      const drivers = Array.isArray(data.top_drivers) ? data.top_drivers : [];
+      if (drivers.length) {
+        driversBox.style.display = "block";
+        for (const d of drivers) {
+          const row = document.createElement("div");
+          row.className = "driver-row";
+
+          const lbl = document.createElement("span");
+          lbl.className = "driver-label";
+          lbl.textContent = (d.direction === "increases_risk" ? "↑ " : "↓ ") + d.label;
+
+          const val = document.createElement("span");
+          val.className = "driver-val " + d.direction;
+          val.textContent = d.value;
+
+          const bar = document.createElement("span");
+          bar.className = "driver-bar " + d.direction;
+          const inner = document.createElement("span");
+          bar.appendChild(inner);
+          requestAnimationFrame(() => {
+            requestAnimationFrame(() => {
+              inner.style.width = Math.max(8, Math.min(100, Number(d.strength || 0) * 100)) + "%";
+            });
+          });
+
+          row.appendChild(lbl);
+          row.appendChild(val);
+          row.appendChild(bar);
+          driversList.appendChild(row);
+        }
+      } else {
+        driversBox.style.display = "none";
+      }
 
       const noteBox = document.getElementById("note-box");
       if (data.note) {
@@ -1381,37 +1511,52 @@
       }
 
       const f = data.features;
-      // Monthly run-rate normalization for commit & contributor pace bars
-      const cRates = [f.commits_30d, f.commits_90d / 3, f.commits_180d / 6];
-      const maxCRate = Math.max(1, ...cRates);
-      const pRates = [f.contributors_30d, f.contributors_90d / 3, f.contributors_180d / 6];
-      const maxPRate = Math.max(1, ...pRates);
+      const numOrNa = (v, fmt) => (v === null || v === undefined || Number.isNaN(Number(v)) ? "n/a" : fmt(Number(v)));
 
-      const trendTone = f.commit_trend_ratio >= 0.85 ? "healthy" : (f.commit_trend_ratio >= 0.4 ? "watch" : "ghost");
-      const recencyTone = f.days_since_last_commit <= 14 ? "healthy" : (f.days_since_last_commit <= 45 ? "watch" : "ghost");
-      const closePct = Math.round(Number(f.issue_close_ratio_90d) * 100);
-      const closeTone = closePct >= 45 ? "healthy" : (closePct >= 20 ? "watch" : "ghost");
+      const human30 = Number(f.human_commits_30d ?? f.commits_30d ?? 0);
+      const human90 = Number(f.human_commits_90d ?? f.commits_90d ?? 0);
+      const botPct = Math.round(Number(f.bot_commit_share_90d ?? 0) * 100);
+      const botTone = botPct >= 50 ? "ghost" : (botPct >= 20 ? "watch" : "healthy");
+      const lastHuman = Number(f.days_since_last_human_commit ?? f.days_since_last_commit ?? 0);
+      const recencyTone = lastHuman <= 14 ? "healthy" : (lastHuman <= 45 ? "watch" : "ghost");
+      const trendRatio = Number(f.commit_trend_ratio ?? 0);
+      const trendTone = trendRatio >= 0.85 ? "healthy" : (trendRatio >= 0.4 ? "watch" : "ghost");
+
+      const busPct = Math.round(Number(f.bus_factor_top1_90d ?? 0) * 100);
+      const busTone = busPct >= 90 ? "ghost" : (busPct >= 70 ? "watch" : "healthy");
+      const hContrib90 = Number(f.human_contributors_90d ?? f.contributors_90d ?? 0);
+      const hContrib180 = Number(f.human_contributors_180d ?? hContrib90);
+      const recentSharePct = Math.round(Number(f.human_recent_share_90d ?? 0) * 100);
 
       fillGroup("g-commits", [
-        { label: "Last 30d", value: f.commits_30d, barPct: (cRates[0] / maxCRate) * 100, tone: stClass },
-        { label: "Last 90d", value: f.commits_90d, barPct: (cRates[1] / maxCRate) * 100 },
-        { label: "Last 180d", value: f.commits_180d, barPct: (cRates[2] / maxCRate) * 100 },
-        { label: "Days since last", value: Number(f.days_since_last_commit).toFixed(1) + "d", barPct: Math.max(0, 100 - (f.days_since_last_commit / 90) * 100), tone: recencyTone },
-        { label: "Trend ratio", value: Number(f.commit_trend_ratio).toFixed(2) + "x", barPct: Math.min(100, (f.commit_trend_ratio / 2) * 100), tone: trendTone },
+        { label: "Human (30d)", value: human30, tone: stClass, barPct: Math.min(100, (human30 / Math.max(1, human90 / 3, human30)) * 100) },
+        { label: "Human (90d)", value: human90, barPct: Math.min(100, ((human90 / 3) / Math.max(1, human90 / 3, human30)) * 100) },
+        { label: "Bot share (90d)", value: botPct + "%", barPct: botPct, tone: botTone },
+        { label: "Last human commit", value: lastHuman.toFixed(1) + "d", barPct: Math.max(0, 100 - (lastHuman / 90) * 100), tone: recencyTone },
+        { label: "Trend ratio", value: trendRatio.toFixed(2) + "x", barPct: Math.min(100, (trendRatio / 2) * 100), tone: trendTone },
       ]);
 
       fillGroup("g-contribs", [
-        { label: "Last 30d", value: f.contributors_30d, barPct: (pRates[0] / maxPRate) * 100, tone: stClass },
-        { label: "Last 90d", value: f.contributors_90d, barPct: (pRates[1] / maxPRate) * 100 },
-        { label: "Last 180d", value: f.contributors_180d, barPct: (pRates[2] / maxPRate) * 100 },
+        { label: "Human (90d)", value: hContrib90, tone: stClass, barPct: Math.min(100, (hContrib90 / Math.max(1, hContrib180)) * 100) },
+        { label: "Human (180d)", value: hContrib180, barPct: 100 },
+        { label: "Bus factor (top-1)", value: busPct + "%", barPct: busPct, tone: busTone },
+        { label: "Recent 90d share", value: recentSharePct + "%", barPct: recentSharePct },
       ]);
 
+      const prMergeVal = numOrNa(f.pr_merge_rate_90d, (v) => Math.round(v * 100) + "%");
+      const prMergeBar = f.pr_merge_rate_90d === null || f.pr_merge_rate_90d === undefined ? undefined : Math.round(Number(f.pr_merge_rate_90d) * 100);
+      const closeVal = numOrNa(f.issue_close_ratio_90d, (v) => Math.round(v * 100) + "%");
+      const closeBar = f.issue_close_ratio_90d === null || f.issue_close_ratio_90d === undefined ? undefined : Math.round(Number(f.issue_close_ratio_90d) * 100);
+      const closeTone = closeBar === undefined ? undefined : (closeBar >= 45 ? "healthy" : (closeBar >= 20 ? "watch" : "ghost"));
+      const respVal = numOrNa(f.median_first_response_h_90d, (v) => (v >= 48 ? (v / 24).toFixed(1) + "d" : v.toFixed(1) + "h"));
+
       fillGroup("g-issues", [
-        { label: "Open issues", value: f.open_issues_at_cutoff },
-        { label: "Open PRs", value: f.open_prs_at_cutoff },
-        { label: "Opened (90d)", value: f.issues_opened_90d },
-        { label: "Closed (90d)", value: f.issues_closed_90d },
-        { label: "Close ratio", value: closePct + "%", barPct: closePct, tone: closeTone },
+        { label: "Open issues", value: data.open_issues_total ?? f.open_issues_at_cutoff ?? 0 },
+        { label: "Open PRs", value: data.open_prs_total ?? f.open_prs_at_cutoff ?? 0 },
+        { label: "PR merge rate (90d)", value: prMergeVal, barPct: prMergeBar },
+        { label: "Issue close ratio", value: closeVal, barPct: closeBar, tone: closeTone },
+        { label: "Releases (180d)", value: numOrNa(f.releases_180d, (v) => String(Math.round(v))) },
+        { label: "Median 1st reply", value: respVal },
       ]);
 
       const badgePath = "/badge/" + data.repo + ".svg";
