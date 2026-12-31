@@ -1,5 +1,8 @@
 .env
 .venv/
 __pycache__/
+*.pyc
 data/*
-!data/repo_list.csv
+!data/repos_list.csv
+!data/eda_plots/
+!data/eda_plots/*.png
