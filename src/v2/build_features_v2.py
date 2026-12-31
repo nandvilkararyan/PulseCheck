@@ -42,7 +42,7 @@ FEATURE_COLS_V2 = [
     "days_since_last_commit",
     "days_since_last_human_commit",
     "commit_trend_ratio",
-    "human_slowdown_ratio",
+    "human_recent_share_90d",
     "prs_opened_90d",
     "prs_merged_90d",
     "pr_merge_rate_90d",
@@ -72,9 +72,12 @@ def build_features(conn: sqlite3.Connection) -> pd.DataFrame:
     issues["created_dt"] = _to_dt_series(issues["created_at"])
     issues["closed_dt"] = _to_dt_series(issues["closed_at"])
     issues["resp_dt"] = _to_dt_series(issues["first_response_at"])
+    issues["last_dt"] = issues[["created_dt", "closed_dt", "resp_dt"]].max(axis=1)
 
     prs["created_dt"] = _to_dt_series(prs["created_at"])
     prs["merged_dt"] = _to_dt_series(prs["merged_at"])
+    prs["closed_dt"] = _to_dt_series(prs["closed_at"])
+    prs["last_dt"] = prs[["created_dt", "merged_dt", "closed_dt"]].max(axis=1)
 
     releases["pub_dt"] = _to_dt_series(releases["published_at"])
 
@@ -86,6 +89,13 @@ def build_features(conn: sqlite3.Connection) -> pd.DataFrame:
 
     # Earliest fetched commit per repo (safeguard when history_complete == 0)
     earliest_commit = commits.groupby("repo_id")["dt"].min().to_dict()
+    # Earliest activity covered by the 100-item UPDATED_AT DESC window (prevents truncation leakage!)
+    earliest_issue_cov = issues.groupby("repo_id")["last_dt"].min().to_dict()
+    earliest_pr_cov = prs.groupby("repo_id")["last_dt"].min().to_dict()
+    earliest_rel_cov = releases.groupby("repo_id")["pub_dt"].min().to_dict()
+    issue_counts = issues.groupby("repo_id").size().to_dict()
+    pr_counts = prs.groupby("repo_id").size().to_dict()
+    rel_counts = releases.groupby("repo_id").size().to_dict()
 
     cutoff_dts = [datetime.fromisoformat(c.replace("Z", "+00:00")).astimezone(timezone.utc) for c in CUTOFF_DATES]
     rows: list[dict] = []
@@ -166,53 +176,87 @@ def build_features(conn: sqlite3.Connection) -> pd.DataFrame:
             else:
                 days_since_last_human = 180.0
 
-            # Scale-invariant momentum & slowdown ratios
+            # Scale-invariant momentum & bounded recent-activity share [0, 1]
             commit_trend_ratio = commits_30d / (commits_90d / 3.0)
-            human_slowdown_ratio = human_commits_90d / max(human_commits_180d / 2.0, 0.5)
+            human_recent_share_90d = (
+                human_commits_90d / human_commits_180d if human_commits_180d > 0 else 0.0
+            )
 
-            # Pull requests (strictly <= T)
-            prs_opened_90d = 0
-            prs_merged_90d = 0
+            # Pull requests: use NaN when 100-item UPDATED_AT DESC window does NOT cover (t-90d, t]!
+            # (Otherwise high-velocity repos look like 0 PRs in 2025 -> spurious leakage!)
+            pr_total_repo = int(r.open_prs_total + r.merged_prs_total + r.closed_prs_total)
+            pr_complete = pr_counts.get(rid, 0) >= pr_total_repo
+            pr_cov = earliest_pr_cov.get(rid)
+            pr_window_ok = pr_complete or (pr_cov is not None and pd.notna(pr_cov) and pr_cov <= t_90)
+            pr_fut_ok = pr_complete or (pr_cov is not None and pd.notna(pr_cov) and pr_cov <= t)
+
             future_human_merged_prs = 0
-            if p_df is not None and not p_df.empty:
-                prs_opened_90d = int(((p_df["created_dt"] > t_90) & (p_df["created_dt"] <= t)).sum())
-                prs_merged_90d = int(((p_df["merged_dt"] > t_90) & (p_df["merged_dt"] <= t)).sum())
+            if pr_fut_ok and p_df is not None and not p_df.empty:
                 future_human_merged_prs = int(
                     ((p_df["merged_dt"] > t) & (p_df["merged_dt"] <= t_fut) & (p_df["is_bot"] == 0)).sum()
                 )
-            pr_flow = prs_opened_90d + prs_merged_90d
-            pr_merge_rate_90d = 0.0 if pr_flow == 0 else prs_merged_90d / pr_flow
 
-            # Issues & median time to first response (strictly <= T)
-            issues_opened_90d = 0
-            issues_closed_90d = 0
+            if pr_window_ok:
+                if p_df is not None and not p_df.empty:
+                    prs_opened_90d = float(((p_df["created_dt"] > t_90) & (p_df["created_dt"] <= t)).sum())
+                    prs_merged_90d = float(((p_df["merged_dt"] > t_90) & (p_df["merged_dt"] <= t)).sum())
+                else:
+                    prs_opened_90d = 0.0
+                    prs_merged_90d = 0.0
+                pr_flow = prs_opened_90d + prs_merged_90d
+                pr_merge_rate_90d = 0.0 if pr_flow == 0 else prs_merged_90d / pr_flow
+            else:
+                prs_opened_90d = np.nan
+                prs_merged_90d = np.nan
+                pr_merge_rate_90d = np.nan
+
+            # Issues & median time to first response (same strict coverage check!)
+            issue_total_repo = int(r.open_issues_total + r.closed_issues_total)
+            issue_complete = issue_counts.get(rid, 0) >= issue_total_repo
+            issue_cov = earliest_issue_cov.get(rid)
+            issue_window_ok = issue_complete or (issue_cov is not None and pd.notna(issue_cov) and issue_cov <= t_90)
+
             has_resp = 0
             median_resp_h = np.nan
-            if i_df is not None and not i_df.empty:
-                issues_opened_90d = int(((i_df["created_dt"] > t_90) & (i_df["created_dt"] <= t)).sum())
-                issues_closed_90d = int(((i_df["closed_dt"] > t_90) & (i_df["closed_dt"] <= t)).sum())
-                resp_slice = i_df[
-                    (i_df["created_dt"] > t_90)
-                    & (i_df["created_dt"] <= t)
-                    & (i_df["resp_dt"].notna())
-                    & (i_df["resp_dt"] <= t)
-                ]
-                if not resp_slice.empty:
-                    hrs = (resp_slice["resp_dt"] - resp_slice["created_dt"]).dt.total_seconds() / 3600.0
-                    hrs = hrs[hrs >= 0]
-                    if not hrs.empty:
-                        has_resp = 1
-                        median_resp_h = float(hrs.median())
+            if issue_window_ok:
+                if i_df is not None and not i_df.empty:
+                    issues_opened_90d = float(((i_df["created_dt"] > t_90) & (i_df["created_dt"] <= t)).sum())
+                    issues_closed_90d = float(((i_df["closed_dt"] > t_90) & (i_df["closed_dt"] <= t)).sum())
+                    resp_slice = i_df[
+                        (i_df["created_dt"] > t_90)
+                        & (i_df["created_dt"] <= t)
+                        & (i_df["resp_dt"].notna())
+                        & (i_df["resp_dt"] <= t)
+                    ]
+                    if not resp_slice.empty:
+                        hrs = (resp_slice["resp_dt"] - resp_slice["created_dt"]).dt.total_seconds() / 3600.0
+                        hrs = hrs[hrs >= 0]
+                        if not hrs.empty:
+                            has_resp = 1
+                            median_resp_h = float(hrs.median())
+                else:
+                    issues_opened_90d = 0.0
+                    issues_closed_90d = 0.0
+                iss_flow = issues_opened_90d + issues_closed_90d
+                issue_close_ratio_90d = 0.0 if iss_flow == 0 else issues_closed_90d / iss_flow
+            else:
+                issues_opened_90d = np.nan
+                issues_closed_90d = np.nan
+                issue_close_ratio_90d = np.nan
 
-            iss_flow = issues_opened_90d + issues_closed_90d
-            issue_close_ratio_90d = 0.0 if iss_flow == 0 else issues_closed_90d / iss_flow
+            # Releases in last 180d (strict coverage check!)
+            rel_complete = rel_counts.get(rid, 0) >= int(r.releases_total)
+            rel_cov = earliest_rel_cov.get(rid)
+            rel_window_ok = rel_complete or (rel_cov is not None and pd.notna(rel_cov) and rel_cov <= t_180)
+            if rel_window_ok:
+                if rel_df is not None and not rel_df.empty:
+                    releases_180d = float(((rel_df["pub_dt"] > t_180) & (rel_df["pub_dt"] <= t)).sum())
+                else:
+                    releases_180d = 0.0
+            else:
+                releases_180d = np.nan
 
-            # Releases in last 180d
-            releases_180d = 0
-            if rel_df is not None and not rel_df.empty:
-                releases_180d = int(((rel_df["pub_dt"] > t_180) & (rel_df["pub_dt"] <= t)).sum())
-
-            # Labels
+            # Labels (always based on complete commit windows; merged PRs added when window complete)
             future_commits_90d = int(m_fut.sum())
             future_human_commits_90d = int(h_fut.sum())
             went_quiet_v1 = 1 if future_commits_90d == 0 else 0
@@ -239,13 +283,13 @@ def build_features(conn: sqlite3.Connection) -> pd.DataFrame:
                 "days_since_last_commit": round(days_since_last_commit, 4),
                 "days_since_last_human_commit": round(days_since_last_human, 4),
                 "commit_trend_ratio": round(commit_trend_ratio, 4),
-                "human_slowdown_ratio": round(human_slowdown_ratio, 4),
+                "human_recent_share_90d": round(human_recent_share_90d, 4),
                 "prs_opened_90d": prs_opened_90d,
                 "prs_merged_90d": prs_merged_90d,
-                "pr_merge_rate_90d": round(pr_merge_rate_90d, 4),
+                "pr_merge_rate_90d": round(pr_merge_rate_90d, 4) if pd.notna(pr_merge_rate_90d) else np.nan,
                 "issues_opened_90d": issues_opened_90d,
                 "issues_closed_90d": issues_closed_90d,
-                "issue_close_ratio_90d": round(issue_close_ratio_90d, 4),
+                "issue_close_ratio_90d": round(issue_close_ratio_90d, 4) if pd.notna(issue_close_ratio_90d) else np.nan,
                 "releases_180d": releases_180d,
                 "has_response_data_90d": has_resp,
                 "median_first_response_h_90d": round(median_resp_h, 2) if pd.notna(median_resp_h) else np.nan,
@@ -273,7 +317,7 @@ def build_weekly_metrics(conn: sqlite3.Connection) -> pd.DataFrame:
 
     def to_monday(s: pd.Series) -> pd.Series:
         dt = pd.to_datetime(s, utc=True, errors="coerce")
-        return (dt - pd.to_timedelta(dt.dt.weekday, unit="D")).dt.normalize().dt.tz_localize(None)
+        return (dt - pd.to_timedelta(dt.dt.day_of_week, unit="D")).dt.normalize().dt.tz_localize(None)
 
     commits["week_start"] = to_monday(commits["committed_at"])
     issues["open_week"] = to_monday(issues["created_at"])
