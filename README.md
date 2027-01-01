@@ -1,4 +1,4 @@
-# PulseCheck
+# PulseCheck <a href="https://pulsecheck-k9kl.onrender.com/?repo=nandvilkararyan/PulseCheck"><img src="https://pulsecheck-k9kl.onrender.com/badge/nandvilkararyan/PulseCheck.svg" alt="PulseCheck" align="right" /></a>
 
 **A health check-up for GitHub repositories.** Paste any GitHub link to estimate the chance an active project goes quiet (0 human commits & PR merges) over the next 90 days — complete with bot detection, bus factor, top-3 SHAP drivers, and an embeddable README badge.
 
