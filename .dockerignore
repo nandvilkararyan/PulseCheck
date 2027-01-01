@@ -5,6 +5,7 @@ __pycache__/
 .git/
 .gitignore
 data/
+docs/
 notebooks/
 *.md
 Dockerfile

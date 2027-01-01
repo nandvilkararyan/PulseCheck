@@ -5,9 +5,13 @@
 **Live demo:** [https://pulsecheck-k9kl.onrender.com/](https://pulsecheck-k9kl.onrender.com/)  
 *(Render free tier sleeps after ~15 min idle — first visit after a break takes ~30–50s to wake up.)*
 
-```markdown
-![PulseCheck](https://pulsecheck-k9kl.onrender.com/badge/pallets/click.svg)
-```
+<p align="center">
+  <a href="docs/assets/pulsecheck-demo.mp4">
+    <img src="docs/assets/pulsecheck-demo.gif" alt="PulseCheck Demo" width="100%" />
+  </a>
+  <br />
+  <sub>Click the preview to open the full 1080p video with audio (<code>docs/assets/pulsecheck-demo.mp4</code>).</sub>
+</p>
 
 ---
 
